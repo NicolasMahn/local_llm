@@ -57,6 +57,7 @@ past chats, is its own project, local_llm_chat.
 | `granite-4.2-3b` | IBM's tiny dense model, optional thinking and tools. ~32 tokens/s (BF16). |
 | `minicpm5-2b` | the fastest: ~100 tokens/s, ~375 in total at 16 requests; optional thinking and tools. Thinks long on arithmetic. |
 | `inkling-2-mini` | Thinking Machines' looped MoE (26B, 3.4B active); sees pictures, tools, always thinks a little. Served by llama.cpp, since vLLM runs it only on NVIDIA Hopper or newer. 65k context. ~19 tokens/s, reads ~430 tokens/s behind 8k tokens and ~240 across a 60k prompt, all measured next to a busy `gemma-4-31b` (benchmarks/inkling-2-mini-2026-11-21.md). |
+| `qwen4-35b-a3b` | Qwen's newest, for agents and coding: a 35B mixture of experts with 3B active; 25 on Artificial Analysis' Intelligence Index (2026-12-06), the highest of the models here. Sees pictures, tools, optional thinking. Served by llama.cpp on Vulkan, with its own draft head. ~62 tokens/s on prose, ~70 on code, ~75 with thinking, ~180 when it rewrites a file (120 to 260 by file); reads ~1,000 tokens/s at 8k and ~760 across a 60k prompt; 131k context (benchmarks/qwen4-35b-a3b-2026-12-06.md). |
 
 Not all of them fit at once (their memory shares are in `llm`); start the ones
 you need from the website, the API, the panel or `./llm up`.
@@ -79,6 +80,18 @@ accuracy result. `./llm usage` now collects usage for future storage decisions.
 The [2026-11-16 additions](benchmarks/small-models-2026-11-16.md) added the
 six models after Olmo in the table: why each, their suite results, and the five
 things that broke on the way, each with a protection.
+
+[Qwen4 35B A3B](benchmarks/qwen4-35b-a3b-2026-12-06.md) was added on
+2026-12-06 with the aim of ten times its out-of-the-box speed. It got 1.6 to
+1.9 times for writing and 3 to 7 times for rewriting a file, with twice the
+context in 5 GB less memory; the report says what brought that and why ten
+times is beyond this machine's memory. Its draft head looks two tokens ahead,
+which is fastest for one request but makes four at once 6% slower in total
+than before. When several agents share it, start it with
+`LOCAL_LLM_EXTRA_FLAGS="--spec-draft-n-max 1"`: 121 tokens/s in total for
+four instead of 91, and 61 to 64 for one instead of 62 to 75. Thinking is set
+per request: `chat_template_kwargs.reasoning_effort` takes `low`, `high` (the
+default) and `xhigh`, and `enable_thinking: false` turns it off.
 
 ### Sound
 
@@ -322,6 +335,27 @@ the new `--ctx-size`, watch `mem_info_gtt_used`, then update `context` and
 working memory. Thinking cannot be turned off: `chat_template_kwargs.reasoning_effort`
 (0.0 to 0.99) only shortens it. llama.cpp keeps no count of finished requests,
 so this model's use is not in `./llm usage`.
+
+Qwen4 35B A3B runs on llama.cpp too, on Vulkan, from kyuz0's toolbox image
+pinned by digest, which `./llm up` fetches as it is. llama-server puts the
+tokens every slot drafts into one batch without checking that they fit, and
+aborts when they do not: on 2026-12-06 four requests copying text with drafts
+of 256 tokens killed it, and one draft of 512 did at once (`GGML_ASSERT(add_ok
+&& "batch must be large enough to hold the sampled and draft tokens")`).
+`./llm up` now refuses a llama.cpp model whose slots times its longest draft
+plus one exceed its batch, counting llama-server's own draft lengths where a
+flag leaves them out, and one that asks for a drafting method it cannot size.
+Qwen4 has four slots, drafts of up to 120 tokens and a batch of 512. Status
+shows the assert, also after a long run: it used to know llama-server by the
+start line of its log, which the last 300 lines of a busy server no longer
+hold, and then showed only an exit code. Left alone, llama.cpp also loads the
+model's n-gram table into RAM, 11 GB that the GPU's memory does not show; the
+catalog has it read from disk (`--lazy-mode on`) and `./llm up` refuses to
+start it otherwise. `reasoning_effort: "off"` on its own is answered with an
+error (ggml-org/llama.cpp#33743); `enable_thinking: false` is the switch.
+When the shared context is full of other conversations, the log shows `failed
+to prepare attention ubatches` while the server makes room; that is not a
+crash. As with Inkling, its use is not in `./llm usage`.
 
 Granite's symmetric GPTQ checkpoint exposed a Strix runtime bug on 2026-11-12:
 AutoGPTQ registered packed `qzeros` even though the RDNA kernel configuration
@@ -646,6 +680,18 @@ client overlapped. Its requests are left out of `./llm usage`.
     benchmarks/suite_one.sh gemma-4-31b default logs/suite
     python3 benchmarks/suite_table.py logs/suite/*.json
 
+The suite refuses the llama.cpp models, whose server counts no finished
+requests for it to audit. Their settings are compared on an idle machine
+with two scripts that talk to the model's own port:
+
+    python3 benchmarks/llama_server_speed.py 8027 as-served --out logs/qwen4
+    python3 benchmarks/exact_answers.py 8027 as-served --scale 3 --out logs/qwen4
+
+The first measures writing, rewriting a file, reading prompts of any length
+and several requests at once, from llama-server's own timings. The second
+asks 420 questions with one right answer each, to show whether a faster
+setting answers worse.
+
 `suite_one.sh` is for a stopped model: it starts it, records what it draws
 while idle, runs the suite and stops it again. Two variables try a setting
 for one start without touching a default, also through `suite_one.sh`:
@@ -905,6 +951,11 @@ much memory all models share.
 
 ## Not here yet
 
+* Qwen4 35B A3B on vLLM, which serves the other 3B-active models here at ~63
+  tokens/s without any drafting. vLLM added the model on 2026-12-04
+  (vllm-project/vllm#71659); the newest build for this GPU is 0.33, from
+  before that. When `kyuz0/vllm-therock-gfx1151` moves past it, compare it
+  with the llama.cpp numbers in benchmarks/qwen4-35b-a3b-2026-12-06.md.
 * K2 Horizon (the faster, smarter pick) has no working vLLM implementation.
   Watch <https://github.com/vllm-project/vllm/pull/53806>; swapping it in is
   one line in `llm`.

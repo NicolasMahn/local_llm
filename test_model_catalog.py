@@ -224,6 +224,12 @@ def test_a_gguf_checkpoint_is_complete_only_with_its_chosen_files(tmp_path):
     (tmp_path / files[1]).write_bytes(b"GGUF")
     assert catalog.complete(tmp_path, files)
     assert catalog.checkpoint_files(catalog.MODELS["granite-4.2-30b"]) is None
+    # A split model needs every part, and its draft head: llama-server finds
+    # the parts next to the first by name and fails to load without them.
+    qwen = catalog.MODELS["qwen4-35b-a3b"]
+    assert catalog.checkpoint_files(qwen) == [
+        "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+        "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf", "mmproj-Qwen4-35B-A3B-Q8_0.gguf", "mtp-Qwen4-35B-A3B-Q4_0.gguf"]
 
 
 def test_llama_cpp_models_get_their_files_and_their_own_image(configured_dir, tmp_path):
@@ -237,6 +243,10 @@ def test_llama_cpp_models_get_their_files_and_their_own_image(configured_dir, tm
     assert row[5] == "llama.cpp" and row[6] == catalog.ENGINE_IMAGES["llama.cpp"]
     granite = next(line.split("|") for line in rows if line.startswith("granite-4.2-30b|"))
     assert granite[5:] == ["vllm", ""]
+    assert catalog.serve_args("qwen4-35b-a3b")[-2:] == ["--spec-draft-model", "/model/mtp-Qwen4-35B-A3B-Q4_0.gguf"]
+    # A model's own image is only fetched; a tag could change under its measurements.
+    qwen = next(line.split("|") for line in rows if line.startswith("qwen4-35b-a3b|"))
+    assert qwen[5] == "llama.cpp" and "@sha256:" in qwen[6]
 
 
 def test_a_copy_is_listed_ten_ports_up_only_while_asked_for():
@@ -480,3 +490,40 @@ def test_a_llama_cpp_model_refuses_settings_whose_memory_was_not_measured():
     assert "not 262144" in catalog.flags_error("inkling-2-mini", [*measured, "--ctx_size", "262144"])
     assert catalog.memory_bytes("inkling-2-mini") > 26 * catalog.GIB
     assert catalog.memory_bytes("granite-4.2-30b") == 0
+
+
+def test_a_llama_cpp_model_refuses_drafts_that_overflow_its_batch():
+    measured = catalog.flags(catalog.MODELS["qwen4-35b-a3b"])
+    # As served: four slots, up to 120 drafted tokens and the sampled one each, in a batch of 512.
+    assert catalog.longest_draft(measured) == 120
+    assert catalog.flags_error("qwen4-35b-a3b", measured) is None
+    # Four slots copying text with drafts of 256 aborted llama-server on 2026-12-06.
+    refused = catalog.flags_error("qwen4-35b-a3b", [*measured, "--spec-ngram-mod-n-max", "256"])
+    assert "4 slots draft 256 tokens each" in refused and "batch of 512" in refused
+    assert "draft 128" in catalog.flags_error("qwen4-35b-a3b", [*measured, "--spec-ngram-mod-n-max", "128"])
+    # A shallower draft head changes nothing about the longest draft.
+    assert catalog.flags_error("qwen4-35b-a3b", [*measured, "--spec-draft-n-max", "1"]) is None
+    # llama-server's own lengths count where a flag leaves them out: 64 from
+    # the prompt, 3 from a draft model.
+    inkling = catalog.flags(catalog.MODELS["inkling-2-mini"])
+    assert catalog.longest_draft(inkling) == 0
+    assert catalog.longest_draft([*inkling, "--spec-default"]) == 64
+    assert catalog.longest_draft([*inkling, "--spec-type", "draft-mtp"]) == 3
+    assert catalog.longest_draft([*inkling, "--spec-type", "draft-mtp", "--spec-type", "ngram-mod"]) == 64
+    assert catalog.flags_error("inkling-2-mini", [*inkling, "--spec-default"]) is None
+    assert "draft 200" in catalog.flags_error("inkling-2-mini", [*inkling, "--spec-default", "--spec-ngram-mod-n-max", "200"])
+    # --spec-default sets the length back to 64, so what comes last counts, as in llama-server.
+    assert catalog.longest_draft([*inkling, "--spec-ngram-mod-n-max", "16", "--spec-default"]) == 64
+    assert catalog.longest_draft([*inkling, "--spec-default", "--spec-ngram-mod-n-max", "16"]) == 16
+    # Another drafting method has lengths of its own that nothing here checks.
+    assert "not known here" in catalog.flags_error("qwen4-35b-a3b", [*measured, "--spec-type", "ngram-simple"])
+
+
+def test_qwen4_refuses_its_n_gram_table_in_ram():
+    measured = catalog.flags(catalog.MODELS["qwen4-35b-a3b"])
+    # Loaded whole it is 11 GB of RAM that the measured memory does not hold.
+    assert "--lazy-mode on, not off" in catalog.flags_error("qwen4-35b-a3b", [*measured, "--lazy-mode", "off"])
+    assert "--load-mode mmap, not none" in catalog.flags_error("qwen4-35b-a3b", [*measured, "-lm", "none"])
+    # A model that sets neither is not held to one.
+    inkling = catalog.flags(catalog.MODELS["inkling-2-mini"])
+    assert catalog.flags_error("inkling-2-mini", [*inkling, "--lazy-mode", "off"]) is None
