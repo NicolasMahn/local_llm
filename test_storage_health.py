@@ -250,6 +250,24 @@ def test_an_assert_while_loading_shows_its_place(monkeypatch):
             == "ROCm error: unspecified launch failure (ggml-cuda.cu:94)")
 
 
+def test_an_assert_while_serving_shows_through_its_backtrace(monkeypatch):
+    # The end of llama-server's log on 2026-12-06, when four slots drafted
+    # more tokens than its batch holds (model_catalog.py's flags_error).
+    log = ("0.00.039.939 I srv  llama_server: initializing ...\n"
+           "0.08.526.616 I srv  server_run_i: model loaded\n"
+           "0.25.201.660 I slot print_timing: id  2 | task 7 | n_gen =    281, tg =  56.55 t/s, tg_3s =  56.75 t/s\n"
+           '/opt/llama.cpp/tools/server/server-context.cpp:680: GGML_ASSERT(add_ok && "batch must be large enough '
+           'to hold the sampled and draft tokens") failed\n'
+           "/lib64/libggml-base.so.1(+0x4f54) [0x7fd9a901ef54]\n"
+           "/lib64/libggml-base.so.1(ggml_abort+0x11d) [0x7fd9a901f56d]\n"
+           "/lib64/libllama-server-impl.so(_ZN11server_slot25handle_last_sampled_tokenER12server_batch+0x31c) [0x7fd9aca1075c]\n"
+           "/lib64/libc.so.6(__libc_start_main+0x88) [0x7fd9a83c8798]\n"
+           "llama-server() [0x4003b5]\n")
+    assert container_reason(monkeypatch, log, 134) == (
+        'GGML_ASSERT(add_ok && "batch must be large enough to hold the sampled and draft tokens") failed '
+        "(server-context.cpp:680)")
+
+
 def test_a_crash_that_logs_no_error_is_not_blamed_on_an_earlier_failed_request(monkeypatch):
     log = ("0.00.039.939 I srv  llama_server: initializing ...\n"
            "0.10.700.413 I srv  server_run_i: model loaded\n"

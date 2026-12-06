@@ -17,6 +17,10 @@ MODEL_CACHES_FILE = CONFIG / "model-caches.json"
 HF_CACHE = Path.home() / ".cache/huggingface"
 GIB = 1024**3
 NEMOTRON_MOE_PROFILE = "E=128,N=1856,device_name=AMD_Radeon_8060S,dtype=int4_w4a16.json"
+# kyuz0's Vulkan (RADV) toolbox of 2026-12-06 with llama.cpp b13030 (a0292428f),
+# used as it is: nothing in it needs patching. podman fetches it by digest.
+VULKAN_TOOLBOX = ("docker.io/kyuz0/amd-strix-halo-toolboxes"
+                  "@sha256:624fc690ec281147885a410fd982538a20984f3b76ff9366868cbf3c0fca4db6")
 MODELS = {
     "granite-4.2-30b": {
         "port": 8007, "share": 0.23,
@@ -139,7 +143,7 @@ MODELS = {
     # architecture on 2026-11-20 (ggml-org/llama.cpp#32694).
     "inkling-2-mini": {
         "port": 8026, "share": 0.25,
-        "engine": "llama.cpp",
+        "engine": "llama.cpp", "image": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
         "source": "thinkingmachines/Inkling-2-Mini",
         "repo": "ggml-org/Inkling-2-Mini-GGUF",
         "revision": "e8a2cecf0e78914f07cc27b9be711a9b2c7561d9",
@@ -159,13 +163,53 @@ MODELS = {
         "capabilities": {"input": ["text", "image"], "reasoning": True, "thinking_toggle": False,
                          "tools": True, "structured_output": True},
     },
+    # No vLLM build for this GPU knows Qwen4's architecture yet (the newest is
+    # 0.33, 2026-12-06), so llama.cpp serves it, on Vulkan: that wrote 20%
+    # faster than ROCm here, read as fast and answered as accurately
+    # (benchmarks/qwen4-35b-a3b-2026-12-06.md).
+    "qwen4-35b-a3b": {
+        "port": 8027, "share": 0.27,
+        "engine": "llama.cpp", "image": VULKAN_TOOLBOX,
+        "source": "Qwen/Qwen4-35B-A3B",
+        "repo": "ggml-org/Qwen4-35B-A3B-GGUF",
+        "revision": "d41263c4956a3c8eaec6b6f3b7139b0f82fb7f2e",
+        "gguf": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "gguf_parts": ["Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf", "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf"],
+        "mmproj": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+        # The model's own draft head. The Q4_0 copy drafts as well as the Q8_0
+        # one and reads half as much per drafted token.
+        "draft": "mtp-Qwen4-35B-A3B-Q4_0.gguf",
+        "quantization": "GGUF Q4_K_M routed experts (no imatrix), Q8_0 elsewhere, IQ4_NL n-gram table",
+        # Measured with a 124k-token prompt in one slot while the other three
+        # copied text: 27.2 GB on the GPU and 1.7 GB of RAM. Reading slows with
+        # depth (1,010 tokens/s at 8k, 610 at 124k): Vulkan's prompt attention
+        # is not sparse yet (ggml-org/llama.cpp#33836).
+        "context": 131072, "max_seqs": 4, "measured_gib": 28.9,
+        # Two tokens ahead from the draft head, and up to 120 copied from the
+        # prompt when the answer repeats it (a file being edited). Four slots
+        # of 120 fill the batch of 512; flags_error refuses more. Depth 1
+        # suits several requests at once better (benchmark report). The
+        # n-gram table stays on disk and is read row by row: loaded whole, as
+        # by default, it took 11 GB of RAM and read 5% faster.
+        "llama_flags": ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2",
+                        "--spec-ngram-mod-n-max", "120", "--load-mode", "mmap", "--lazy-mode", "on"],
+        "tuning": "measured on gfx1151 next to an idle qwen3-omni-30b; Vulkan, draft head and prompt drafting; benchmarks/qwen4-35b-a3b-2026-12-06.md",
+        # chat_template_kwargs.reasoning_effort takes low, high (default) and
+        # xhigh; enable_thinking false turns thinking off.
+        "capabilities": {"input": ["text", "image"], "reasoning": True, "thinking_toggle": True,
+                         "tools": True, "structured_output": True},
+    },
 }
 
-# llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds this one,
-# and ./llm up runs that build when the tag is missing; change the tag
-# whenever the Containerfile's pinned sources change.
-ENGINE_IMAGES = {
-    "llama.cpp": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
+# llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds it from
+# the sources pinned here, and ./llm up runs that build when a model's image
+# is missing. A model keeps the build it was measured on, so a changed pin
+# gets a new tag rather than replacing one.
+LLAMA_CPP_IMAGES = {
+    "localhost/local-llm-llama-cpp:inkling2-speed-20261121": {
+        "UPSTREAM": "e6d624b9a4b95c6b52f5ca384d70b75581f9821a",
+        "SPEED": "7669d89977ff6d9d48500951ce4b6a0a5d51ab21",
+    },
 }
 
 
@@ -174,10 +218,15 @@ def engine(model):
 
 
 def checkpoint_files(model):
-    """The files a GGUF model needs, or None for a full Hugging Face snapshot."""
+    """The files a GGUF model needs, or None for a full Hugging Face snapshot.
+
+    `gguf` is the file llama-server is given. A split model names its other
+    parts in `gguf_parts`: llama.cpp finds them next to the first by name.
+    """
     if engine(model) != "llama.cpp":
         return None
-    return [model["gguf"]] + ([model["mmproj"]] if model.get("mmproj") else [])
+    return [model["gguf"], *model.get("gguf_parts", []),
+            *(model[extra] for extra in ("mmproj", "draft") if model.get(extra))]
 
 
 def for_repo(repo):
@@ -317,7 +366,8 @@ def llama_flags(model):
     # conversation needs the room; then that prompt is read again.
     return ["--ctx-size", str(model["context"]), "--parallel", str(model["max_seqs"]), "--kv-unified",
             "--batch-size", "512", "--ubatch-size", "512", "--n-gpu-layers", "999",
-            "--flash-attn", "on", "--cache-ram", "0", "--jinja", "--metrics", "--no-webui"]
+            "--flash-attn", "on", "--cache-ram", "0", "--jinja", "--metrics", "--no-webui",
+            *model.get("llama_flags", [])]
 
 
 def serve_args(name):
@@ -327,6 +377,8 @@ def serve_args(name):
     result = ["--model", f"{target}/{model['gguf']}"]
     if model.get("mmproj"):
         result += ["--mmproj", f"{target}/{model['mmproj']}"]
+    if model.get("draft"):
+        result += ["--spec-draft-model", f"{target}/{model['draft']}"]
     return result
 
 
@@ -447,6 +499,23 @@ def image_parsers(image):
     return json.loads(result.stdout)
 
 
+def longest_draft(flags):
+    """The most tokens llama-server may draft for one slot in one step.
+
+    Counts the draft model and drafting from the prompt (ngram-mod), with
+    llama-server's own lengths where a flag leaves them out.
+    """
+    kinds = {kind for flag, value in zip(flags, flags[1:]) if flag == "--spec-type" for kind in value.split(",")}
+    if "--spec-default" in flags:
+        kinds.add("ngram-mod")
+    lengths = [0]
+    for prefix, flag, default in (("draft-", "--spec-draft-n-max", 3), ("ngram-mod", "--spec-ngram-mod-n-max", 64)):
+        if any(kind.startswith(prefix) for kind in kinds):
+            given = [value for name, value in zip(flags, flags[1:]) if name == flag]
+            lengths.append(int(given[-1]) if given else default)
+    return max(lengths)
+
+
 def flags_error(name, flags):
     """Refuse launch flags known to end badly, before any weights load.
 
@@ -478,6 +547,14 @@ def flags_error(name, flags):
                 return (f"{name} was measured with {flag} {measured[flag]}, not {last(flag)}; "
                         "llama.cpp ignores the memory share and undercounts what other "
                         "settings take, so measure them before changing the catalog")
+        # llama-server puts every slot's draft into one batch without checking
+        # that it fits, and aborts when it does not: four slots copying text
+        # with drafts of 256 killed it on 2026-12-06, drafts of 120 ran.
+        slots, batch, draft = int(last("--parallel")), int(last("--batch-size")), longest_draft(flags)
+        if slots * (draft + 1) > batch:
+            return (f"{name} would let {slots} slots draft {draft} tokens each, more than its batch "
+                    f"of {batch} holds; llama-server aborts when they all do. Keep "
+                    f"slots x (draft + 1) within the batch")
         return None
     dtype = last("--kv-cache-dtype")
     if dtype not in (None, "auto") and name.startswith("gemma-"):
@@ -524,7 +601,7 @@ def main():
     if command == "rows":
         for name, model in MODELS.items():
             print(f"{name}|{model['port']}|{model['share']}|{model['repo']}|{' '.join(flags(model))}"
-                  f"|{engine(model)}|{ENGINE_IMAGES.get(engine(model), '')}")
+                  f"|{engine(model)}|{model.get('image', '')}")
     elif command == "snapshot":
         if for_repo(sys.argv[2]) is None:
             sys.exit(1)
@@ -553,6 +630,11 @@ def main():
     elif command == "mount":
         source, target, _ = serving_layout(sys.argv[2])
         print(f"{source}:{target}:ro")
+    elif command == "build-args":
+        if sys.argv[2] not in LLAMA_CPP_IMAGES:
+            raise SystemExit(f"{sys.argv[2]} has no pinned sources in LLAMA_CPP_IMAGES")
+        for arg, value in LLAMA_CPP_IMAGES[sys.argv[2]].items():
+            print(f"--build-arg={arg}={value}")
     elif command == "serve-args":
         print(" ".join(serve_args(sys.argv[2])))
     elif command == "serve-path":
