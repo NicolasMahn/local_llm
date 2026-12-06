@@ -186,11 +186,12 @@ MODELS = {
         # prompt attention is not sparse yet (ggml-org/llama.cpp#33836).
         "context": 131072, "max_seqs": 4, "measured_gib": 28.9,
         # Two tokens ahead from the draft head, and up to 120 copied from the
-        # prompt when the answer repeats it (a file being edited). Four slots
-        # of 120 fill the batch of 512; flags_error refuses more. Depth 1
-        # suits several requests at once better (benchmark report). The
-        # n-gram table stays on disk and is read row by row: loaded whole, as
-        # by default, it took 11 GB of RAM and read 5% faster.
+        # prompt when the answer repeats it (a file being edited). 120 was
+        # measured; four slots fit at most 127 each into the batch of 512, and
+        # flags_error refuses more. Depth 1 suits several requests at once
+        # better (benchmark report). The n-gram table stays on disk and is read
+        # row by row: loaded whole, as by default, it took 11 GB of RAM and
+        # read 5% faster.
         "llama_flags": ["--spec-type", "draft-mtp,ngram-mod", "--spec-draft-n-max", "2",
                         "--spec-ngram-mod-n-max", "120", "--load-mode", "mmap", "--lazy-mode", "on"],
         "tuning": "measured on gfx1151 next to an idle qwen3-omni-30b; Vulkan, draft head and prompt drafting; benchmarks/qwen4-35b-a3b-2026-12-06.md",

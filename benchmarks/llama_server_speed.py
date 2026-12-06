@@ -17,11 +17,12 @@ added, which is what a cached prompt saves, and writing behind it), batchN (N
 short requests at once).
 
 Every repeat of a writing case asks something else. A server that drafts
-from what it has seen also remembers its own answers: the same file edit
-asked a second time ran up to 50% faster than the first (2026-12-06).
+from what it has seen also remembers its own answers: the same request
+asked again ran up to 60% faster than the first time (2026-12-06).
 """
 
 import argparse
+import ast
 import concurrent.futures
 import json
 import re
@@ -56,7 +57,7 @@ THINK = [f"{puzzle} Explain." for puzzle in (
     "How many integers from 1 to 1,000 are divisible by 6 or 15 but not by 10?")]
 EDIT = ("Add a one-line docstring to every function that has none, change nothing else, and output "
         "the complete file in one code block.\n\n```python\n")
-EDITED = ["keys.py", "control.py", "model_usage.py", "download_models.py", "benchmark.py"]
+EDITED = ["keys.py", "control.py", "benchmark.py", "monitor.py", "benchmarks/api_smoke.py"]
 TOPICS = ["how TCP congestion control works", "how a B-tree index speeds up queries",
           "how garbage collection works in a managed runtime", "how public-key cryptography works",
           "how a transformer language model generates text", "how an operating system schedules processes",
@@ -92,9 +93,17 @@ def hidden_fact_prompt(tokens):
 
 
 def file_start(name, characters=4000):
-    """The first whole lines of one of this repository's files, about a thousand tokens."""
-    text = (REPO / name).read_text()[:characters]
-    return text[:text.rindex("\n") + 1]
+    """The leading whole statements of one of this repository's files, up to about a thousand tokens.
+
+    Whole, so that the file the model is asked to give back complete is one.
+    """
+    lines = (REPO / name).read_text().splitlines(keepends=True)
+    end = 0
+    for statement in ast.parse("".join(lines)).body:
+        if sum(map(len, lines[:statement.end_lineno])) > characters:
+            break
+        end = statement.end_lineno
+    return "".join(lines[:end])
 
 
 def chat(port, body, timeout):

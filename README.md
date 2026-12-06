@@ -57,7 +57,7 @@ past chats, is its own project, local_llm_chat.
 | `granite-4.2-3b` | IBM's tiny dense model, optional thinking and tools. ~32 tokens/s (BF16). |
 | `minicpm5-2b` | the fastest: ~100 tokens/s, ~375 in total at 16 requests; optional thinking and tools. Thinks long on arithmetic. |
 | `inkling-2-mini` | Thinking Machines' looped MoE (26B, 3.4B active); sees pictures, tools, always thinks a little. Served by llama.cpp, since vLLM runs it only on NVIDIA Hopper or newer. 65k context. ~19 tokens/s, reads ~430 tokens/s behind 8k tokens and ~240 across a 60k prompt, all measured next to a busy `gemma-4-31b` (benchmarks/inkling-2-mini-2026-11-21.md). |
-| `qwen4-35b-a3b` | Qwen's newest, for agents and coding: a 35B mixture of experts with 3B active; 25 on Artificial Analysis' Intelligence Index (2026-12-06), the highest of the models here. Sees pictures, tools, optional thinking. Served by llama.cpp on Vulkan, with its own draft head. ~62 tokens/s on prose, ~70 on code, ~75 with thinking, ~160 when it rewrites a file; reads ~1,000 tokens/s at 8k and ~760 across a 60k prompt; 131k context (benchmarks/qwen4-35b-a3b-2026-12-06.md). |
+| `qwen4-35b-a3b` | Qwen's newest, for agents and coding: a 35B mixture of experts with 3B active; 25 on Artificial Analysis' Intelligence Index (2026-12-06), the highest of the models here. Sees pictures, tools, optional thinking. Served by llama.cpp on Vulkan, with its own draft head. ~62 tokens/s on prose, ~70 on code, ~75 with thinking, ~180 when it rewrites a file (120 to 260 by file); reads ~1,000 tokens/s at 8k and ~760 across a 60k prompt; 131k context (benchmarks/qwen4-35b-a3b-2026-12-06.md). |
 
 Not all of them fit at once (their memory shares are in `llm`); start the ones
 you need from the website, the API, the panel or `./llm up`.
@@ -83,7 +83,7 @@ things that broke on the way, each with a protection.
 
 [Qwen4 35B A3B](benchmarks/qwen4-35b-a3b-2026-12-06.md) was added on
 2026-12-06 with the aim of ten times its out-of-the-box speed. It got 1.6 to
-1.9 times for writing and about 4 times for rewriting a file, with twice the
+1.9 times for writing and 3 to 7 times for rewriting a file, with twice the
 context in 5 GB less memory; the report says what brought that and why ten
 times is beyond this machine's memory. Its draft head looks two tokens ahead,
 which is fastest for one request but makes four at once 6% slower in total
