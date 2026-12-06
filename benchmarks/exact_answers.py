@@ -52,8 +52,8 @@ def questions(scale, seed=20261206):
 
 def grade(kind, expected, answer):
     """Judge the last line without Markdown emphasis: models often show their work first and bold the result."""
-    lines = [line.strip().strip("*`").rstrip(".") for line in answer.replace("**", "").splitlines() if line.strip()]
-    last = lines[-1] if lines else ""
+    lines = [line.strip().strip("*`").rstrip(".") for line in answer.replace("**", "").splitlines()]
+    last = next((line for line in reversed(lines) if line), "")
     if kind == "sort":
         return [part.strip() for part in last.strip("[]").split(",")] == expected.split(", ")
     if kind == "reverse":

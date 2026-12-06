@@ -240,27 +240,13 @@ def test_llama_cpp_models_get_their_files_and_their_own_image(configured_dir, tm
     rows = subprocess.run(["python3", str(Path(catalog.__file__)), "rows"], check=True,
                           capture_output=True, text=True).stdout.splitlines()
     row = next(line.split("|") for line in rows if line.startswith("inkling-2-mini|"))
-    assert row[5] == "llama.cpp" and row[6] in catalog.LLAMA_CPP_IMAGES
+    assert row[5] == "llama.cpp" and row[6] == catalog.ENGINE_IMAGES["llama.cpp"]
     granite = next(line.split("|") for line in rows if line.startswith("granite-4.2-30b|"))
     assert granite[5:] == ["vllm", ""]
     assert catalog.serve_args("qwen4-35b-a3b")[-2:] == ["--spec-draft-model", "/model/mtp-Qwen4-35B-A3B-Q4_0.gguf"]
-
-
-def test_a_llama_cpp_image_is_built_from_pinned_sources_or_fetched_by_digest():
-    script = ["python3", str(Path(catalog.__file__)), "build-args"]
-    for model in catalog.MODELS.values():
-        if catalog.engine(model) != "llama.cpp":
-            continue
-        image = model["image"]
-        if image.startswith("localhost/"):
-            # ./llm up builds these; a commit names the same sources every time.
-            built = subprocess.run([*script, image], check=True, capture_output=True, text=True).stdout.split()
-            assert built and all(len(arg.split("=")[2]) == 40 for arg in built)
-        else:
-            # ./llm up only fetches these; a tag could change under the measurements.
-            assert "@sha256:" in image and image not in catalog.LLAMA_CPP_IMAGES
-    unknown = subprocess.run([*script, "localhost/local-llm-llama-cpp:unknown"], capture_output=True, text=True)
-    assert unknown.returncode == 1 and "no pinned sources" in unknown.stderr
+    # A model's own image is only fetched; a tag could change under its measurements.
+    qwen = next(line.split("|") for line in rows if line.startswith("qwen4-35b-a3b|"))
+    assert qwen[5] == "llama.cpp" and "@sha256:" in qwen[6]
 
 
 def test_a_copy_is_listed_ten_ports_up_only_while_asked_for():
@@ -526,3 +512,18 @@ def test_a_llama_cpp_model_refuses_drafts_that_overflow_its_batch():
     assert catalog.longest_draft([*inkling, "--spec-type", "draft-mtp", "--spec-type", "ngram-mod"]) == 64
     assert catalog.flags_error("inkling-2-mini", [*inkling, "--spec-default"]) is None
     assert "draft 200" in catalog.flags_error("inkling-2-mini", [*inkling, "--spec-default", "--spec-ngram-mod-n-max", "200"])
+    # --spec-default sets the length back to 64, so what comes last counts, as in llama-server.
+    assert catalog.longest_draft([*inkling, "--spec-ngram-mod-n-max", "16", "--spec-default"]) == 64
+    assert catalog.longest_draft([*inkling, "--spec-default", "--spec-ngram-mod-n-max", "16"]) == 16
+    # Another drafting method has lengths of its own that nothing here checks.
+    assert "not known here" in catalog.flags_error("qwen4-35b-a3b", [*measured, "--spec-type", "ngram-simple"])
+
+
+def test_qwen4_refuses_its_n_gram_table_in_ram():
+    measured = catalog.flags(catalog.MODELS["qwen4-35b-a3b"])
+    # Loaded whole it is 11 GB of RAM that the measured memory does not hold.
+    assert "--lazy-mode on, not off" in catalog.flags_error("qwen4-35b-a3b", [*measured, "--lazy-mode", "off"])
+    assert "--load-mode mmap, not none" in catalog.flags_error("qwen4-35b-a3b", [*measured, "-lm", "none"])
+    # A model that sets neither is not held to one.
+    inkling = catalog.flags(catalog.MODELS["inkling-2-mini"])
+    assert catalog.flags_error("inkling-2-mini", [*inkling, "--lazy-mode", "off"]) is None

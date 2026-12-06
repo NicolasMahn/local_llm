@@ -1,11 +1,12 @@
-# llama.cpp for the models vLLM cannot run, built for the Strix Halo GPU with
-# ROCm. Which sources go in is pinned per image in model_catalog.py
-# (LLAMA_CPP_IMAGES); ./llm up passes them in as build arguments.
+# llama.cpp for the models vLLM cannot run (model_catalog.py, ENGINE_IMAGES),
+# built for the Strix Halo GPU with ROCm.
 #
-# UPSTREAM is a commit of ggml-org/llama.cpp. SPEED, when set, is a commit of
-# realugbun's inkling2-speed branch, merged on top: upstream ran Inkling 2 as
-# thousands of tiny GPU calls per token (ggml-org/llama.cpp#32707), and the
-# branch fuses them (benchmarks/inkling-2-mini-2026-11-21.md).
+# Upstream llama.cpp runs Inkling 2 as thousands of tiny GPU calls per token
+# (ggml-org/llama.cpp#32707). realugbun's inkling2-speed branch fuses them:
+# here that doubled generation and read 2.5x faster behind 8k tokens
+# (README, "Measuring and improving speed"). Both sources are pinned by
+# commit. When upstream has its own fix, drop SPEED and its merge; when either
+# pin changes, change the image tag in model_catalog.py so ./llm up rebuilds.
 FROM registry.fedoraproject.org/fedora:44 AS builder
 
 RUN printf '%s\n' '[amdrocm-stable]' 'name=ROCm 10.0.0' \
@@ -20,16 +21,13 @@ ENV ROCM_PATH=/opt/rocm HIP_PATH=/opt/rocm \
     PATH=/opt/rocm/bin:/opt/rocm/core/bin:/opt/rocm/core/lib/llvm/bin:$PATH \
     LD_LIBRARY_PATH=/opt/rocm/core/lib/rocm_sysdeps/lib:/opt/rocm/core/lib
 
-ARG UPSTREAM
-ARG SPEED=
+ARG UPSTREAM=e6d624b9a4b95c6b52f5ca384d70b75581f9821a
+ARG SPEED=7669d89977ff6d9d48500951ce4b6a0a5d51ab21
 WORKDIR /src
-RUN test -n "$UPSTREAM" \
- && git clone --quiet --filter=blob:none https://github.com/ggml-org/llama.cpp.git . \
+RUN git clone --quiet --filter=blob:none https://github.com/ggml-org/llama.cpp.git . \
  && git checkout --quiet "$UPSTREAM" \
- && if [ -n "$SPEED" ]; then \
-      git fetch --quiet https://github.com/realugbun/llama.cpp.git "$SPEED" \
-   && git -c user.name=build -c user.email=build@localhost merge --quiet --no-edit FETCH_HEAD; \
-    fi
+ && git fetch --quiet https://github.com/realugbun/llama.cpp.git "$SPEED" \
+ && git -c user.name=build -c user.email=build@localhost merge --quiet --no-edit FETCH_HEAD
 
 # Twelve jobs: the HIP kernels take over 1 GB of RAM each to compile, and
 # models may be running next to the build.
@@ -42,8 +40,8 @@ RUN cmake -S . -B build -G Ninja -DGGML_HIP=ON -DAMDGPU_TARGETS=gfx1151 -DGPU_TA
 # only its llama.cpp is replaced.
 FROM docker.io/kyuz0/amd-strix-halo-toolboxes@sha256:df68e4b6f54689ac4e9e2884197408507d842a7194617a57eefedc8a995d0b8f
 
-ARG UPSTREAM
-ARG SPEED=
+ARG UPSTREAM=e6d624b9a4b95c6b52f5ca384d70b75581f9821a
+ARG SPEED=7669d89977ff6d9d48500951ce4b6a0a5d51ab21
 COPY --from=builder /src/build/bin /opt/llama.cpp
 # Ahead of the image's own build in /usr/local, for programs and libraries alike.
 ENV PATH=/opt/llama.cpp:$PATH LD_LIBRARY_PATH=/opt/llama.cpp:$LD_LIBRARY_PATH

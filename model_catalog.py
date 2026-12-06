@@ -143,7 +143,7 @@ MODELS = {
     # architecture on 2026-11-20 (ggml-org/llama.cpp#32694).
     "inkling-2-mini": {
         "port": 8026, "share": 0.25,
-        "engine": "llama.cpp", "image": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
+        "engine": "llama.cpp",
         "source": "thinkingmachines/Inkling-2-Mini",
         "repo": "ggml-org/Inkling-2-Mini-GGUF",
         "revision": "e8a2cecf0e78914f07cc27b9be711a9b2c7561d9",
@@ -182,8 +182,8 @@ MODELS = {
         "quantization": "GGUF Q4_K_M routed experts (no imatrix), Q8_0 elsewhere, IQ4_NL n-gram table",
         # Measured with a 124k-token prompt in one slot while the other three
         # copied text: 27.2 GB on the GPU and 1.7 GB of RAM. Reading slows with
-        # depth (1,010 tokens/s at 8k, 610 at 124k): Vulkan's prompt attention
-        # is not sparse yet (ggml-org/llama.cpp#33836).
+        # depth (1,010 tokens/s at 8k, 610 across a 124k prompt): Vulkan's
+        # prompt attention is not sparse yet (ggml-org/llama.cpp#33836).
         "context": 131072, "max_seqs": 4, "measured_gib": 28.9,
         # Two tokens ahead from the draft head, and up to 120 copied from the
         # prompt when the answer repeats it (a file being edited). Four slots
@@ -201,15 +201,12 @@ MODELS = {
     },
 }
 
-# llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds it from
-# the sources pinned here, and ./llm up runs that build when a model's image
-# is missing. A model keeps the build it was measured on, so a changed pin
-# gets a new tag rather than replacing one.
-LLAMA_CPP_IMAGES = {
-    "localhost/local-llm-llama-cpp:inkling2-speed-20261121": {
-        "UPSTREAM": "e6d624b9a4b95c6b52f5ca384d70b75581f9821a",
-        "SPEED": "7669d89977ff6d9d48500951ce4b6a0a5d51ab21",
-    },
+# llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds this one,
+# and ./llm up runs that build when the tag is missing; change the tag
+# whenever the Containerfile's pinned sources change. A model that names an
+# `image` of its own runs that instead.
+ENGINE_IMAGES = {
+    "llama.cpp": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
 }
 
 
@@ -500,20 +497,31 @@ def image_parsers(image):
 
 
 def longest_draft(flags):
-    """The most tokens llama-server may draft for one slot in one step.
+    """The most tokens llama-server may draft for one slot in one step, or
+    None when the flags ask for a drafting method this does not know.
 
-    Counts the draft model and drafting from the prompt (ngram-mod), with
-    llama-server's own lengths where a flag leaves them out.
+    It knows a draft model and drafting from the prompt (ngram-mod). Their
+    lengths start at llama-server's own and follow the flags in order, since
+    --spec-default sets the prompt's back to 64. The longer one counts, not
+    their sum: the first method to propose a draft ends drafting for that
+    slot (common_speculative_draft in llama.cpp's common/speculative.cpp).
     """
-    kinds = {kind for flag, value in zip(flags, flags[1:]) if flag == "--spec-type" for kind in value.split(",")}
-    if "--spec-default" in flags:
-        kinds.add("ngram-mod")
-    lengths = [0]
-    for prefix, flag, default in (("draft-", "--spec-draft-n-max", 3), ("ngram-mod", "--spec-ngram-mod-n-max", 64)):
-        if any(kind.startswith(prefix) for kind in kinds):
-            given = [value for name, value in zip(flags, flags[1:]) if name == flag]
-            lengths.append(int(given[-1]) if given else default)
-    return max(lengths)
+    kinds, model, prompt = set(), 3, 64
+    for flag, value in zip(flags, [*flags[1:], ""]):
+        if flag == "--spec-type":
+            kinds.update(value.split(","))
+        elif flag == "--spec-default":
+            kinds.add("ngram-mod")
+            prompt = 64
+        elif flag == "--spec-draft-n-max":
+            model = int(value)
+        elif flag == "--spec-ngram-mod-n-max":
+            prompt = int(value)
+    kinds.discard("none")
+    if any(not kind.startswith("draft-") and kind != "ngram-mod" for kind in kinds):
+        return None
+    return max(model if any(kind.startswith("draft-") for kind in kinds) else 0,
+               prompt if "ngram-mod" in kinds else 0)
 
 
 def flags_error(name, flags):
@@ -539,11 +547,14 @@ def flags_error(name, flags):
     if engine(model) == "llama.cpp":
         # llama.cpp also takes the last value, under the short name or with underscores.
         short = {"-c": "--ctx-size", "-np": "--parallel", "-b": "--batch-size",
-                 "-ub": "--ubatch-size", "-cram": "--cache-ram"}
+                 "-ub": "--ubatch-size", "-cram": "--cache-ram", "-lm": "--load-mode", "-lzm": "--lazy-mode"}
         flags = [short.get(flag, flag.replace("_", "-") if flag.startswith("--") else flag) for flag in flags]
         measured = dict(zip(llama_flags(model), llama_flags(model)[1:]))
-        for flag in ("--ctx-size", "--parallel", "--batch-size", "--ubatch-size", "--cache-ram"):
-            if last(flag) != measured[flag]:
+        # The loading flags count where a model sets them: Qwen4's n-gram table
+        # is 11 GB of RAM once it is no longer read from disk.
+        for flag in ("--ctx-size", "--parallel", "--batch-size", "--ubatch-size", "--cache-ram",
+                     "--load-mode", "--lazy-mode"):
+            if flag in measured and last(flag) != measured[flag]:
                 return (f"{name} was measured with {flag} {measured[flag]}, not {last(flag)}; "
                         "llama.cpp ignores the memory share and undercounts what other "
                         "settings take, so measure them before changing the catalog")
@@ -551,6 +562,9 @@ def flags_error(name, flags):
         # that it fits, and aborts when it does not: four slots copying text
         # with drafts of 256 killed it on 2026-12-06, drafts of 120 ran.
         slots, batch, draft = int(last("--parallel")), int(last("--batch-size")), longest_draft(flags)
+        if draft is None:
+            return (f"{name} asks for a drafting method whose longest draft is not known here; only a "
+                    "draft model and ngram-mod are checked against the batch")
         if slots * (draft + 1) > batch:
             return (f"{name} would let {slots} slots draft {draft} tokens each, more than its batch "
                     f"of {batch} holds; llama-server aborts when they all do. Keep "
@@ -601,7 +615,7 @@ def main():
     if command == "rows":
         for name, model in MODELS.items():
             print(f"{name}|{model['port']}|{model['share']}|{model['repo']}|{' '.join(flags(model))}"
-                  f"|{engine(model)}|{model.get('image', '')}")
+                  f"|{engine(model)}|{model.get('image', ENGINE_IMAGES.get(engine(model), ''))}")
     elif command == "snapshot":
         if for_repo(sys.argv[2]) is None:
             sys.exit(1)
@@ -630,11 +644,6 @@ def main():
     elif command == "mount":
         source, target, _ = serving_layout(sys.argv[2])
         print(f"{source}:{target}:ro")
-    elif command == "build-args":
-        if sys.argv[2] not in LLAMA_CPP_IMAGES:
-            raise SystemExit(f"{sys.argv[2]} has no pinned sources in LLAMA_CPP_IMAGES")
-        for arg, value in LLAMA_CPP_IMAGES[sys.argv[2]].items():
-            print(f"--build-arg={arg}={value}")
     elif command == "serve-args":
         print(" ".join(serve_args(sys.argv[2])))
     elif command == "serve-path":

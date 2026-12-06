@@ -195,9 +195,9 @@ LLAMA_CPP_MISSING_MODEL = """\
 """
 
 
-def container_reason(monkeypatch, log, exit_code=1):
+def container_reason(monkeypatch, log, exit_code=1, command=()):
     monkeypatch.setattr(health.subprocess, "run", lambda command, **_: SimpleNamespace(stdout=log, stderr=""))
-    return health.Containers().reason({"Id": "abc", "ExitCode": exit_code})
+    return health.Containers().reason({"Id": "abc", "ExitCode": exit_code, "Command": list(command)})
 
 
 def test_a_llama_cpp_model_that_cannot_start_shows_its_cause_not_the_last_complaint(monkeypatch):
@@ -263,9 +263,16 @@ def test_an_assert_while_serving_shows_through_its_backtrace(monkeypatch):
            "/lib64/libllama-server-impl.so(_ZN11server_slot25handle_last_sampled_tokenER12server_batch+0x31c) [0x7fd9aca1075c]\n"
            "/lib64/libc.so.6(__libc_start_main+0x88) [0x7fd9a83c8798]\n"
            "llama-server() [0x4003b5]\n")
-    assert container_reason(monkeypatch, log, 134) == (
-        'GGML_ASSERT(add_ok && "batch must be large enough to hold the sampled and draft tokens") failed '
-        "(server-context.cpp:680)")
+    reason = ('GGML_ASSERT(add_ok && "batch must be large enough to hold the sampled and draft tokens") failed '
+              "(server-context.cpp:680)")
+    assert container_reason(monkeypatch, log, 134) == reason
+    # After minutes of serving, the last 300 lines hold neither the start nor
+    # the loading: Qwen4's log was 1,323 lines long an hour after it started.
+    late = log.split("\n", 2)[2]
+    assert container_reason(monkeypatch, late, 134, command=["llama-server", "--model", "/model/x.gguf"]) == reason
+    failed = "0.20.000.000 E srv  send_error: task id = 7, error: request exceeds the available context size\n"
+    killed = failed + late.split("/opt/llama.cpp", 1)[0]
+    assert "lack of memory" in container_reason(monkeypatch, killed, 137, command=["llama-server"])
 
 
 def test_a_crash_that_logs_no_error_is_not_blamed_on_an_earlier_failed_request(monkeypatch):
