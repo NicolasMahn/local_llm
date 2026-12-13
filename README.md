@@ -187,7 +187,8 @@ smallest). Stop and restart interrupt a start that is still going.
 
 The models that run are remembered (`~/.local/state/local-llm/wanted`), and
 the control service starts them again at boot, together with the gateway and
-HTTPS. A model that crashes is restarted up to three times by podman; after
+HTTPS. Qwen4 35B A3B is the exception (`BY_HAND` in `llm`): it starts only
+when asked, so a boot never brings it back. A model that crashes is restarted up to three times by podman; after
 that it stays down with its reason, and a restart from the website tries again.
 
 ## Handing out keys, and taking them back

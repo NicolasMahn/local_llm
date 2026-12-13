@@ -36,6 +36,8 @@ STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/local-llm # monitor.py writes st
 # The models that should run: `up <name>` adds to it, `stop` takes out, `down`
 # empties it, and a plain `up` (the control service runs one at boot) starts them.
 WANTED_FILE=$STATE_DIR/wanted
+# Started by hand only: kept off the wanted list, so a boot never brings them back.
+BY_HAND=(qwen4-35b-a3b)
 CONTROL_DIR=${XDG_RUNTIME_DIR:-/tmp}/local-llm # control.py's socket, for the gateway
 
 # name | port | GPU memory share | Hugging Face repo | extra vLLM flags
@@ -235,6 +237,7 @@ owner_key() { make_key "$OWNER_KEY_FILE" sk-owner; }
 # Edits to the wanted list take turns: the control service may stop one model
 # while another starts.
 want() {
+  [[ " ${BY_HAND[*]} " == *" $1 "* ]] && return 0
   mkdir -p "$STATE_DIR"
   (
     flock 8
