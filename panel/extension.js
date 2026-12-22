@@ -7,6 +7,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {ensureActorVisibleInScrollView} from 'resource:///org/gnome/shell/misc/animationUtils.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const GATEWAY = 'http://127.0.0.1:8400';
@@ -160,9 +161,18 @@ class StatusButton extends PanelMenu.Button {
             this._energy, this._hardware])
             this.menu.addMenuItem(item);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._modelSection = new PopupMenu.PopupMenuSection();
-        this.menu.addMenuItem(this._modelSection);
+        this._listed = ''; // the names and groups the section shows
+        this._monitored = null; // the names the monitor last reported
+        // GNOME caps the menu at the screen's height; the models give way, so
+        // the rows below them stay in reach.
+        this._modelScroll = new St.ScrollView({
+            hscrollbarPolicy: St.PolicyType.NEVER,
+            child: this._modelSection.actor,
+        });
+        const holder = new PopupMenu.PopupMenuSection();
+        holder.actor.add_child(this._modelScroll);
+        this.menu.addMenuItem(holder);
 
         this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
         this._key = '';
@@ -177,10 +187,7 @@ class StatusButton extends PanelMenu.Button {
     }
 
     async _load() {
-        const list = await run([this._llm, 'list']);
-        for (const line of list.trim().split('\n')) {
-            this._addModelRow(line.split(' ')[0]);
-        }
+        await this._listModels();
         this._address = (await run([this._llm, 'url'])).trim();
         this._key = (await run([this._llm, 'key'])).trim();
         for (const [row, shown] of [
@@ -198,6 +205,28 @@ class StatusButton extends PanelMenu.Button {
             this._poll().catch(logError);
             return GLib.SOURCE_CONTINUE;
         });
+    }
+
+    async _listModels() {
+        // Already grouped and in order (model_catalog.py's GROUPS).
+        const {models} = JSON.parse(await run([this._llm, 'config']));
+        const listed = JSON.stringify(models.map(({name, group}) => [name, group]));
+        if (listed === this._listed)
+            return;
+        this._listed = listed;
+        this._modelSection.removeAll();
+        const names = new Set(models.map(({name}) => name));
+        for (const name of this._models.keys()) {
+            if (!names.has(name))
+                this._models.delete(name);
+        }
+        let group = null;
+        for (const {name, group: next} of models) {
+            if (next !== group)
+                this._modelSection.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(next));
+            group = next;
+            this._addModelRow(name);
+        }
     }
 
     _addCopyRow(title, text) {
@@ -220,13 +249,16 @@ class StatusButton extends PanelMenu.Button {
     // The switch holds what you asked for and only moves when clicked; the dot
     // shows what is actually happening.
     _addModelRow(name) {
-        const model = {error: null, refused: null};
-        model.toggle = new PopupMenu.Switch(false);
+        // A row built again keeps its entry, which a running _flip still holds.
+        const model = this._models.get(name) ?? {error: null, refused: null, toggle: null};
+        model.toggle = new PopupMenu.Switch(model.toggle?.state ?? false);
         model.item = new StayOpenItem(() => this._flip(name).catch(logError));
         model.item.title.text = name;
         model.dot = new St.Widget({yAlign: Clutter.ActorAlign.CENTER});
         model.item.insert_child_below(model.dot, model.item.lines);
         model.item.add_child(model.toggle);
+        model.item.connect('key-focus-in', item =>
+            ensureActorVisibleInScrollView(this._modelScroll, item));
         this._modelSection.addMenuItem(model.item);
         this._models.set(name, model);
     }
@@ -278,6 +310,13 @@ class StatusButton extends PanelMenu.Button {
     async _pollOnce() {
         const stats = readStats();
         const containers = await this._containers().catch(() => new Map());
+
+        // The panel outlives changes to the catalog. `llm config` takes seconds,
+        // so it is asked again only when the monitor reports other models.
+        const monitored = stats ? Object.keys(stats.models).join(' ') : this._monitored;
+        if (this._monitored !== null && monitored !== this._monitored)
+            this._listModels().catch(logError);
+        this._monitored = monitored;
 
         for (const [name, model] of this._models) {
             const container = containers.get(`llm-${name}`);
@@ -389,6 +428,7 @@ class StatusButton extends PanelMenu.Button {
     _show(model, state, detail) {
         model.dot.styleClass = `local-llm-dot ${state}`;
         model.item.detail.text = detail;
+        model.item.detail.visible = state !== State.OFF; // the switch says it already
     }
 
     async _containers() {

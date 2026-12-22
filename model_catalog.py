@@ -189,6 +189,38 @@ ENGINE_IMAGES = {
 }
 
 
+# How the panel and the website list the models: in these groups, each one
+# ordered by Artificial Analysis' Intelligence Index v5 (2026-11-22), highest
+# first. None means AA has no score for it; those come last. Ties and the
+# unscored go by name. Scores from older index versions do not compare.
+GROUPS = {
+    "Dictation": {"cohere-transcribe-2": None, "qwen3-omni-30b": None},  # whisper-local uses the first
+    "Medium": {
+        "qwen3.8-27b": 20, "nanbeige-4.3-33b": 20, "inkling-2-mini": 20,
+        "muse-glimmer-30b": 6, "granite-4.2-30b": 6, "nemotron-3.5-lightning-30b-a3b": 6,
+        "gemma-4-31b": 4,
+        "gemma-4-26b": None, "mistral-small-3.2-24b": None, "olmo-3.1-32b-think": None,
+    },
+    "Small": {
+        "granite-4.2-3b": 5, "nemotron-3-nano-4b": 2,
+        "gemma-4-12b": None, "minicpm5-2b": None, "ministral-3-3b": None,
+    },
+}
+
+
+def group(name):
+    """The group a model is listed in; a copy goes with its original."""
+    original = name.removesuffix("-copy")
+    return next((title for title, scores in GROUPS.items() if original in scores), "Other")
+
+
+def shown_order(name):
+    title = group(name)
+    score = GROUPS.get(title, {}).get(name.removesuffix("-copy"))
+    titles = [*GROUPS, "Other"]
+    return titles.index(title), score is None, -(score or 0), name
+
+
 def engine(model):
     return model.get("engine", "vllm")
 
@@ -557,6 +589,8 @@ def main():
             if model["name"] in MODELS:
                 model.update(MODELS[model["name"]])
                 model.setdefault("tuning", "baseline; serving measurements pending")
+            model["group"] = group(model["name"])
+        config["models"].sort(key=lambda model: shown_order(model["name"]))
         print(json.dumps(config))
     elif command == "model-dir":
         root = model_dir()

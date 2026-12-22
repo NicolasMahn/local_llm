@@ -490,3 +490,19 @@ def test_a_llama_cpp_model_refuses_settings_whose_memory_was_not_measured():
     assert "not 262144" in catalog.flags_error("inkling-2-mini", [*measured, "--ctx_size", "262144"])
     assert catalog.memory_bytes("inkling-2-mini") > 26 * catalog.GIB
     assert catalog.memory_bytes("granite-4.2-30b") == 0
+
+
+def test_every_model_is_listed_in_a_group_ranked_by_score():
+    script = Path(catalog.__file__).with_name("llm")
+    listed = subprocess.run([str(script), "list"], check=True, text=True, capture_output=True).stdout
+    names = [line.split()[0] for line in listed.splitlines()]
+    assert {catalog.group(name) for name in names} == set(catalog.GROUPS)
+    assert catalog.group("gemma-4-12b-copy") == catalog.group("gemma-4-12b")
+    assert catalog.group("unknown") == "Other"
+
+    shown = sorted(names, key=catalog.shown_order)
+    for scores in catalog.GROUPS.values():
+        members = [name for name in shown if name in scores]
+        known = [scores[name] for name in members if scores[name] is not None]
+        assert known == sorted(known, reverse=True)
+        assert all(scores[name] is None for name in members[len(known):])
