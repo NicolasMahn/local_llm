@@ -28,6 +28,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel
+from starlette.exceptions import HTTPException
 
 from keys import Keys
 
@@ -170,6 +171,16 @@ async def read_body(request: Request) -> bytes | None:
     return bytes(body)
 
 
+async def form_field(request: Request, body: bytes, name: str) -> str | None:
+    """One text field of a form whose body was already read; None when it is missing."""
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async with Request(request.scope, receive).form() as form:
+        value = form.get(name)
+        return value if isinstance(value, str) else None
+
+
 class Forwarded(StreamingResponse):
     """A backend's answer, passed on as it arrives.
 
@@ -306,10 +317,17 @@ async def proxy(path: str, request: Request):
     if body is None:
         return error(413, f"Requests can be up to {LARGEST_BODY // 1024**2} MB.")
 
-    try:
-        model = json.loads(body).get("model")
-    except (ValueError, AttributeError):
-        return error(400, "Request body must be a JSON object.")
+    if request.headers.get("content-type", "").lower().startswith("multipart/form-data"):
+        # Recordings come as forms (/v1/audio/transcriptions), everything else as JSON.
+        try:
+            model = await form_field(request, body, "model")
+        except HTTPException as exc:
+            return error(400, f"Request body is not a valid form: {exc.detail}")
+    else:
+        try:
+            model = json.loads(body).get("model")
+        except (ValueError, AttributeError):
+            return error(400, "Request body must be a JSON object.")
     if not isinstance(model, str):
         return error(400, "Request model must be a string.")
     if model not in BACKENDS:

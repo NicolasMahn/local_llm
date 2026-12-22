@@ -207,6 +207,9 @@ def test_capabilities_and_launch_parsers_match_the_exact_model_generation():
     mistral = catalog.MODELS["mistral-small-3.2-24b"]
     assert "--reasoning-parser" not in catalog.flags(mistral)
     for model in catalog.MODELS.values():
+        if catalog.engine(model) == "transformers":
+            assert model["capabilities"]["input"] == ["audio"]  # keeps it out of the chat pages
+            continue
         assert model["capabilities"]["input"][0] == "text"
         flags = catalog.flags(model)
         # One GPU call per 512 tokens keeps prefill under the GPU watchdog (README).
@@ -237,6 +240,13 @@ def test_llama_cpp_models_get_their_files_and_their_own_image(configured_dir, tm
     assert row[5] == "llama.cpp" and row[6] == catalog.ENGINE_IMAGES["llama.cpp"]
     granite = next(line.split("|") for line in rows if line.startswith("granite-4.2-30b|"))
     assert granite[5:] == ["vllm", ""]
+
+
+def test_the_speech_model_runs_in_its_own_image_with_a_length_limit():
+    rows = subprocess.run(["python3", str(Path(catalog.__file__)), "rows"], check=True,
+                          capture_output=True, text=True).stdout.splitlines()
+    row = next(line.split("|") for line in rows if line.startswith("cohere-transcribe-2|"))
+    assert row[4:] == ["--max-seconds 600", "transformers", catalog.ENGINE_IMAGES["transformers"]]
 
 
 def test_a_copy_is_listed_ten_ports_up_only_while_asked_for():

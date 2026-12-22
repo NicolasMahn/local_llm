@@ -519,7 +519,9 @@
   async function loadModels() {
     const response = await fetch("/v1/models", {headers: {authorization: `Bearer ${key}`}});
     if (response.status === 401 || response.status === 403) return showWelcome(true);
-    const names = (await response.json()).data.map(m => m.id);
+    // A speech model takes recordings only, so it cannot chat.
+    const names = (await response.json()).data
+      .filter(m => !m.capabilities?.input || m.capabilities.input.includes("text")).map(m => m.id);
     const select = $("model");
     select.replaceChildren(...(names.length ? names : ["no models running"]).map(n => new Option(n)));
     select.disabled = !names.length;

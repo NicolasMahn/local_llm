@@ -159,6 +159,25 @@ MODELS = {
         "capabilities": {"input": ["text", "image"], "reasoning": True, "thinking_toggle": False,
                          "tools": True, "structured_output": True},
     },
+    # A pure speech model: it takes a recording and nothing else, and only
+    # /v1/audio/transcriptions reaches it. The vLLM build here predates its
+    # architecture (0.29 knows the first Cohere Transcribe), so
+    # speech_server.py runs it with Transformers.
+    "cohere-transcribe-2": {
+        "port": 8028, "share": 0.09,
+        "engine": "transformers",
+        "source": "CohereLabs/cohere-transcribe-2.0",
+        "repo": "CohereLabs/cohere-transcribe-2.0",
+        "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "ignore": ["assets/*", "tests/*"],
+        "quantization": "none, BF16",
+        # A 600 s recording, the longest it takes: 7.0 GiB on the GPU at the
+        # peak and 1.9 GiB of RAM.
+        "max_seconds": 600, "measured_gib": 8.9,
+        "tuning": "44 dictations next to an idle qwen3-omni-30b: 0.5 s each (median), 600 s of speech in 5 s",
+        "capabilities": {"input": ["audio"], "reasoning": False, "thinking_toggle": False,
+                         "tools": False, "structured_output": False},
+    },
 }
 
 # llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds this one,
@@ -166,6 +185,7 @@ MODELS = {
 # whenever the Containerfile's pinned sources change.
 ENGINE_IMAGES = {
     "llama.cpp": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
+    "transformers": "localhost/local-llm-speech:transformers-5.27.1",  # Containerfile.speech
 }
 
 
@@ -296,6 +316,8 @@ def complete(path, files=None):
 def flags(model):
     if engine(model) == "llama.cpp":
         return llama_flags(model)
+    if engine(model) == "transformers":
+        return ["--max-seconds", str(model["max_seconds"])]
     result = ["--max-model-len", str(model["context"]), "--max-num-batched-tokens", str(model.get("prefill", 512)),
               "--max-num-seqs", str(model["max_seqs"]), "--dtype", "bfloat16",
               "--attention-backend", "TRITON_ATTN", "--enable-prompt-tokens-details"]
