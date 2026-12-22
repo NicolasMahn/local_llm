@@ -25,7 +25,7 @@ def response(**changes):
 
 class AddedModelsTest(unittest.TestCase):
     def test_explicit_generation_budget_changes_only_max_tokens_for_every_supported_fixture(self):
-        for name, model in MODELS.items():
+        for name, model in CHAT.items():
             for case in selected_cases(["all", *EXTRA_CASES], model["capabilities"]):
                 with self.subTest(model=name, case=case):
                     deep = {"reads": 0, "lines": 5}
