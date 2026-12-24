@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from benchmarks.added_models import (CASES, DEEP_CASES, EXTENDED, EXTRA_CASES, INVENTORY, LEGACY, QUALITY, SUITE,
+from benchmarks.added_models import (CASES, CHAT, DEEP_CASES, EXTENDED, EXTRA_CASES, INVENTORY, LEGACY, QUALITY, SUITE,
                                      Guard, audit_reasons, correct, deep_inventory, metric_counters,
                                      nonstream_request, payload, prefill_evidence,
                                      main, run, selected_cases, serving_metadata, summary, trial_payload)
@@ -25,7 +25,7 @@ def response(**changes):
 
 class AddedModelsTest(unittest.TestCase):
     def test_explicit_generation_budget_changes_only_max_tokens_for_every_supported_fixture(self):
-        for name, model in MODELS.items():
+        for name, model in CHAT.items():
             for case in selected_cases(["all", *EXTRA_CASES], model["capabilities"]):
                 with self.subTest(model=name, case=case):
                     deep = {"reads": 0, "lines": 5}
@@ -489,8 +489,9 @@ class AddedModelsTest(unittest.TestCase):
             self.assertEqual(report["summaries"]["prefill_json"]["median_server_uncached_prefill_tokens_per_s"], 50)
 
     def test_every_served_model_runs_the_suite_with_only_the_cases_it_can_answer(self):
-        self.assertEqual({name for name in SUITE if not name.endswith("-copy")}, set(LEGACY) | set(MODELS))
-        self.assertEqual(len(set(LEGACY) | set(MODELS)), 16)
+        chat = set(LEGACY) | set(MODELS) - {"cohere-transcribe-2"}
+        self.assertEqual({name for name in SUITE if not name.endswith("-copy")}, chat)
+        self.assertEqual(len(set(LEGACY) | set(CHAT)), 16)
         self.assertIs(SUITE["qwen3-omni-30b-copy"], SUITE["qwen3-omni-30b"])
         omni = selected_cases(["extended"], SUITE["qwen3-omni-30b"]["capabilities"])
         # Omni has no thinking to separate, so a reasoning check could only fail.

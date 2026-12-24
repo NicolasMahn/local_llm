@@ -57,6 +57,7 @@ past chats, is its own project, local_llm_chat.
 | `granite-4.2-3b` | IBM's tiny dense model, optional thinking and tools. ~32 tokens/s (BF16). |
 | `minicpm5-2b` | the fastest: ~100 tokens/s, ~375 in total at 16 requests; optional thinking and tools. Thinks long on arithmetic. |
 | `inkling-2-mini` | Thinking Machines' looped MoE (26B, 3.4B active); sees pictures, tools, always thinks a little. Served by llama.cpp, since vLLM runs it only on NVIDIA Hopper or newer. 65k context. ~19 tokens/s, reads ~430 tokens/s behind 8k tokens and ~240 across a 60k prompt, all measured next to a busy `gemma-4-31b` (benchmarks/inkling-2-mini-2026-11-21.md). |
+| `cohere-transcribe-2` | the one for dictation: Cohere's 2B speech model, which only transcribes. 14 languages, also mixed within a sentence. A dictation takes ~0.5 s, 600 s of speech 5 s. Served by `speech_server.py`, not vLLM. |
 
 Not all of them fit at once (their memory shares are in `llm`); start the ones
 you need from the website, the API, the panel or `./llm up`.
@@ -81,6 +82,29 @@ six models after Olmo in the table: why each, their suite results, and the five
 things that broke on the way, each with a protection.
 
 ### Sound
+
+`cohere-transcribe-2` turns recordings into text, over OpenAI's transcription
+API:
+
+    curl -s localhost:8400/v1/audio/transcriptions -H "Authorization: Bearer $(./llm key)" \
+      -F model=cohere-transcribe-2 -F file=@speech.wav
+
+It detects the language, also when it changes mid-sentence; `-F language=de`
+sets it, which Cohere advises for clips under 4 s. The answer leaves out
+fillers and repeated words unless `-F transcript_mode=verbatim` asks for them.
+It takes no prompt and no list of names, so it misspells rare ones; correct
+those afterwards. Recordings may be up to 600 s long: its memory was measured
+there. The chat pages do not list it, because it cannot chat.
+
+On 44 of the author's dictations (2026-12-22, German, English and both
+mixed), it kept the mixed languages as spoken. Granite Speech 4.1 2B often translated
+the German into English, and Whisper large-v3-turbo left out large parts. The
+transcripts were compared with each other, not with a corrected text, so there
+is no error rate.
+
+The vLLM build here is too old for it, so `./llm up` builds a small image with a
+newer Transformers on first use (`Containerfile.speech`) and runs
+`speech_server.py` in it.
 
 `qwen3-omni-30b` and `gemma-4-12b` take audio in OpenAI chat requests
 (`/v1/chat/completions`), as a content part after the text:

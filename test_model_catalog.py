@@ -207,6 +207,9 @@ def test_capabilities_and_launch_parsers_match_the_exact_model_generation():
     mistral = catalog.MODELS["mistral-small-3.2-24b"]
     assert "--reasoning-parser" not in catalog.flags(mistral)
     for model in catalog.MODELS.values():
+        if catalog.engine(model) == "transformers":
+            assert model["capabilities"]["input"] == ["audio"]  # keeps it out of the chat pages
+            continue
         assert model["capabilities"]["input"][0] == "text"
         flags = catalog.flags(model)
         # One GPU call per 512 tokens keeps prefill under the GPU watchdog (README).
@@ -237,6 +240,13 @@ def test_llama_cpp_models_get_their_files_and_their_own_image(configured_dir, tm
     assert row[5] == "llama.cpp" and row[6] == catalog.ENGINE_IMAGES["llama.cpp"]
     granite = next(line.split("|") for line in rows if line.startswith("granite-4.2-30b|"))
     assert granite[5:] == ["vllm", ""]
+
+
+def test_the_speech_model_runs_in_its_own_image_with_a_length_limit():
+    rows = subprocess.run(["python3", str(Path(catalog.__file__)), "rows"], check=True,
+                          capture_output=True, text=True).stdout.splitlines()
+    row = next(line.split("|") for line in rows if line.startswith("cohere-transcribe-2|"))
+    assert row[4:] == ["--max-seconds 600", "transformers", catalog.ENGINE_IMAGES["transformers"]]
 
 
 def test_a_copy_is_listed_ten_ports_up_only_while_asked_for():
@@ -480,3 +490,30 @@ def test_a_llama_cpp_model_refuses_settings_whose_memory_was_not_measured():
     assert "not 262144" in catalog.flags_error("inkling-2-mini", [*measured, "--ctx_size", "262144"])
     assert catalog.memory_bytes("inkling-2-mini") > 26 * catalog.GIB
     assert catalog.memory_bytes("granite-4.2-30b") == 0
+
+
+def test_the_config_stays_readable_for_the_panel_with_broken_model_storage(tmp_path):
+    (tmp_path / "local-llm").mkdir()
+    (tmp_path / "local-llm/model-dir").symlink_to(tmp_path / "gone")
+    script = Path(catalog.__file__).with_name("llm")
+    environment = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)}
+    # The panel reads both streams as one.
+    answer = subprocess.run([str(script), "config"], check=True, text=True, env=environment,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    assert json.loads(answer)["models"]
+
+
+def test_every_model_is_listed_in_a_group_ranked_by_score():
+    script = Path(catalog.__file__).with_name("llm")
+    listed = subprocess.run([str(script), "list"], check=True, text=True, capture_output=True).stdout
+    names = [line.split()[0] for line in listed.splitlines()]
+    assert {catalog.group(name) for name in names} == set(catalog.GROUPS)
+    assert catalog.group("gemma-4-12b-copy") == catalog.group("gemma-4-12b")
+    assert catalog.group("unknown") == "Other"
+
+    shown = sorted(names, key=catalog.shown_order)
+    for scores in catalog.GROUPS.values():
+        members = [name for name in shown if name in scores]
+        known = [scores[name] for name in members if scores[name] is not None]
+        assert known == sorted(known, reverse=True)
+        assert all(scores[name] is None for name in members[len(known):])

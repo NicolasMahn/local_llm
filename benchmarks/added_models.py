@@ -70,7 +70,9 @@ LEGACY = {
         ("muse-glimmer-30b", True, False),
         ("qwen3-omni-30b", False, False))
 }
-SUITE = LEGACY | MODELS
+# A speech model takes no text, so it can answer none of the cases.
+CHAT = {name: model for name, model in MODELS.items() if "text" in model["capabilities"]["input"]}
+SUITE = LEGACY | CHAT
 # A second instance started with LOCAL_LLM_COPY (see llm) answers the same cases.
 SUITE |= {f"{name}-copy": profile for name, profile in LEGACY.items()}
 CODE_SCHEMA = {"type": "object", "properties": {"code": {"type": "integer"}},
