@@ -200,6 +200,25 @@ MODELS = {
         "capabilities": {"input": ["text", "image"], "reasoning": True, "thinking_toggle": True,
                          "tools": True, "structured_output": True},
     },
+    # A pure speech model: it takes a recording and nothing else, and only
+    # /v1/audio/transcriptions reaches it. The vLLM build here predates its
+    # architecture (0.29 knows the first Cohere Transcribe), so
+    # speech_server.py runs it with Transformers.
+    "cohere-transcribe-2": {
+        "port": 8028, "share": 0.09,
+        "engine": "transformers",
+        "source": "CohereLabs/cohere-transcribe-2.0",
+        "repo": "CohereLabs/cohere-transcribe-2.0",
+        "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+        "ignore": ["assets/*", "tests/*"],
+        "quantization": "none, BF16",
+        # A 600 s recording, the longest it takes: 7.0 GiB on the GPU at the
+        # peak and 1.9 GiB of RAM.
+        "max_seconds": 600, "measured_gib": 8.9,
+        "tuning": "44 dictations next to an idle qwen3-omni-30b: 0.5 s each (median), 600 s of speech in 5 s",
+        "capabilities": {"input": ["audio"], "reasoning": False, "thinking_toggle": False,
+                         "tools": False, "structured_output": False},
+    },
 }
 
 # llama.cpp is not in the vLLM image. Containerfile.llama-cpp builds this one,
@@ -208,7 +227,41 @@ MODELS = {
 # `image` of its own runs that instead.
 ENGINE_IMAGES = {
     "llama.cpp": "localhost/local-llm-llama-cpp:inkling2-speed-20261121",
+    "transformers": "localhost/local-llm-speech:transformers-5.27.1",  # Containerfile.speech
 }
+
+
+# How the panel and the website list the models: in these groups, each one
+# ordered by Artificial Analysis' Intelligence Index v5 (2026-11-22), highest
+# first. None means AA has no score for it; those come last. Ties and the
+# unscored go by name. Scores from older index versions do not compare.
+GROUPS = {
+    "Dictation": {"cohere-transcribe-2": None, "qwen3-omni-30b": None},  # whisper-local uses the first
+    "Medium": {
+        "qwen4-35b-a3b": 25,  # v5.0.2, read on 2026-12-06
+        "qwen3.8-27b": 20, "nanbeige-4.3-33b": 20, "inkling-2-mini": 20,
+        "muse-glimmer-30b": 6, "granite-4.2-30b": 6, "nemotron-3.5-lightning-30b-a3b": 6,
+        "gemma-4-31b": 4,
+        "gemma-4-26b": None, "mistral-small-3.2-24b": None, "olmo-3.1-32b-think": None,
+    },
+    "Small": {
+        "granite-4.2-3b": 5, "nemotron-3-nano-4b": 2,
+        "gemma-4-12b": None, "minicpm5-2b": None, "ministral-3-3b": None,
+    },
+}
+
+
+def group(name):
+    """The group a model is listed in; a copy goes with its original."""
+    original = name.removesuffix("-copy")
+    return next((title for title, scores in GROUPS.items() if original in scores), "Other")
+
+
+def shown_order(name):
+    title = group(name)
+    score = GROUPS.get(title, {}).get(name.removesuffix("-copy"))
+    titles = [*GROUPS, "Other"]
+    return titles.index(title), score is None, -(score or 0), name
 
 
 def engine(model):
@@ -343,6 +396,8 @@ def complete(path, files=None):
 def flags(model):
     if engine(model) == "llama.cpp":
         return llama_flags(model)
+    if engine(model) == "transformers":
+        return ["--max-seconds", str(model["max_seconds"])]
     result = ["--max-model-len", str(model["context"]), "--max-num-batched-tokens", str(model.get("prefill", 512)),
               "--max-num-seqs", str(model["max_seqs"]), "--dtype", "bfloat16",
               "--attention-backend", "TRITON_ATTN", "--enable-prompt-tokens-details"]
@@ -627,6 +682,8 @@ def main():
             if model["name"] in MODELS:
                 model.update(MODELS[model["name"]])
                 model.setdefault("tuning", "baseline; serving measurements pending")
+            model["group"] = group(model["name"])
+        config["models"].sort(key=lambda model: shown_order(model["name"]))
         print(json.dumps(config))
     elif command == "model-dir":
         root = model_dir()

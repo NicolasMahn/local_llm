@@ -140,12 +140,14 @@ fast_kernel_mode() {
 run_container() {
   local name=$1; shift
   local -a cpu_environment=() checkpoint_mount=() profile_mount=() moe_mount=()
-  local -a cache_mount=()
+  local -a cache_mount=() server_mount=()
   local model repo cache image=$IMAGE
   for model in "${MODELS[@]}"; do
     [[ $(field "$model" 1) == "$name" ]] || continue
     repo=$(field "$model" 4)
     [[ -z $(field "$model" 7) ]] || image=$(field "$model" 7)
+    [[ $(field "$model" 6) != transformers ]] ||
+      server_mount=(-v "$HERE/speech_server.py:/app/speech_server.py:ro")
     break
   done
   if python3 "$HERE/model_catalog.py" contains "$name"; then
@@ -159,9 +161,10 @@ run_container() {
     # Its CPU audio feature extractor is slower with the default 32 threads.
     # The serving worker already uses one thread; this also bounds preprocessing.
     cpu_environment=(-e "OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}")
-  elif [[ $name == granite-4.2-30b ]]; then
+  elif [[ $name == granite-4.2-30b || $name == cohere-transcribe-2 ]]; then
     # The measured smaller-memory profile used one frontend thread too.
     # Its serving worker already limits Torch execution to one thread.
+    # Cohere only prepares the sound on the CPU, a few ms for a dictation.
     cpu_environment=(-e "OMP_NUM_THREADS=${OMP_NUM_THREADS:-1}")
   elif [[ -n ${OMP_NUM_THREADS:-} ]]; then
     cpu_environment=(-e "OMP_NUM_THREADS=$OMP_NUM_THREADS")
@@ -209,6 +212,7 @@ run_container() {
     -v "$HOME/.cache/llm-kernels/triton:/root/.triton" \
     -v "$HOME/.cache/llm-kernels/comgr:/root/.cache/comgr" \
     "${checkpoint_mount[@]}" \
+    "${server_mount[@]}" \
     "${profile_mount[@]}" \
     "${moe_mount[@]}" \
     -e HF_HUB_OFFLINE=1 -e VLLM_HOST_IP=127.0.0.1 -e GLOO_SOCKET_IFNAME=lo \
@@ -433,7 +437,7 @@ check_fits() {
       # The room holds a small KV cache. A full-context request needs kv, plus
       # 1.5 GB that every start on 2026-11-16 used beyond weights and cache.
       need = weights + (kv + 1.5 * gb > room * gb ? kv + 1.5 * gb : room * gb)
-      # llama.cpp models take what they take; the catalog holds that measurement.
+      # Models outside vLLM take what they take; the catalog holds that measurement.
       if (measured > 0) need = measured
       if (share * total < need) {
         printf "%s does not fit: it needs about %.0f GB, its %.2f share is %.0f of %.0f GB\n",
@@ -522,6 +526,19 @@ up() {
       wait_until_ready "$name" "$port" || failed=1
       continue
     fi
+    if [[ $(field "$model" 6) == transformers ]]; then
+      if ! podman image exists "$(field "$model" 7)"; then
+        podman build -t "$(field "$model" 7)" - <"$HERE/Containerfile.speech" || { failed=1; continue; }
+      fi
+      # Like llama.cpp, it takes what the model needs; the share books its place.
+      # shellcheck disable=SC2046  # the flags column is meant to split into words
+      run_container "$name" python3 /app/speech_server.py \
+        "$(python3 "$HERE/model_catalog.py" serve-path "$checkpoint")" \
+        --served-model-name "$name" --host 127.0.0.1 --port "$port" \
+        $(field "$model" 5) ${LOCAL_LLM_EXTRA_FLAGS:-}
+      wait_until_ready "$name" "$port" || failed=1
+      continue
+    fi
     if python3 "$HERE/model_catalog.py" contains "$name"; then
       checkpoint=$(python3 "$HERE/model_catalog.py" serve-path "$(field "$model" 4)") || { failed=1; continue; }
     fi
@@ -568,7 +585,8 @@ raw_config() {
   local model sep="" ready
   printf '{"budget": %s, "models": [' "$MEMORY_BUDGET"
   for model in "${MODELS[@]}"; do
-    downloaded "$(field "$model" 4)" && ready=true || ready=false
+    # The panel reads both streams as one, and health.py reports storage problems.
+    downloaded "$(field "$model" 4)" 2>/dev/null && ready=true || ready=false
     printf '%s{"name": "%s", "port": %s, "share": %s, "repo": "%s", "downloaded": %s, "fast_kernels": %s}' "$sep" \
       "$(field "$model" 1)" "$(field "$model" 2)" "$(field "$model" 3)" "$(field "$model" 4)" "$ready" \
       "$(fast_kernel_mode "$(field "$model" 1)")"

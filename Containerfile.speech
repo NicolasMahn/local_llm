@@ -1,0 +1,10 @@
+# Runs speech_server.py: the model image's ROCm PyTorch with a Transformers
+# new enough for Cohere Transcribe 2. The vLLM build in that image needs an
+# older one, so these packages go into a folder of their own, first on the path.
+# The server is mounted by ./llm, so editing it needs no rebuild.
+FROM localhost/local-llm:latest
+RUN pip install --no-cache-dir --no-deps --target /opt/speech \
+    transformers==5.27.1 tokenizers==0.23.3 huggingface_hub==2.8.0 \
+    librosa==1.0.1 soxr==1.2.0 audioread==3.1.0 lazy_loader==0.6 pooch==1.9.0
+ENV PYTHONPATH=/opt/speech
+RUN python3 -c "import librosa; from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor"

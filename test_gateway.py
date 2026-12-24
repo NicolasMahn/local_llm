@@ -42,6 +42,29 @@ def test_invalid_model_types_are_client_errors_without_forwarding(web, backend, 
     assert not backend
 
 
+def test_a_recording_reaches_the_model_its_form_names_unchanged(web, backend):
+    response = web.post("/v1/audio/transcriptions", data={"model": "tiny", "language": "de"},
+                        files={"file": ("speech.wav", b"RIFF\x00\xff", "audio/wav")}, headers=KEY)
+    assert response.status_code == 200
+    assert backend[0].url == "http://backend/v1/audio/transcriptions"
+    assert b"RIFF\x00\xff" in backend[0].content
+    boundary = backend[0].headers["content-type"].partition("boundary=")[2]
+    assert backend[0].content.startswith(f"--{boundary}".encode())
+
+
+@pytest.mark.parametrize("form, status", [
+    ({"data": {"model": "huge"}, "files": {"file": b"x"}}, 404),
+    ({"files": {"file": b"x"}}, 400),
+    ({"files": {"model": b"tiny"}}, 400),
+    ({"content": b"no form", "headers": {"content-type": "multipart/form-data"}}, 400),
+    ({"content": b"--b\r\nbroken", "headers": {"content-type": "multipart/form-data; boundary=b"}}, 400),
+])
+def test_forms_without_a_known_model_are_client_errors(web, backend, form, status):
+    form = form | {"headers": KEY | form.get("headers", {})}
+    assert web.post("/v1/audio/transcriptions", **form).status_code == status
+    assert not backend
+
+
 @pytest.fixture(autouse=True)
 def keys(monkeypatch, tmp_path):
     """A fresh key list for every test, so one test's blocks stay out of the next."""
