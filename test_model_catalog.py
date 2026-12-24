@@ -492,6 +492,17 @@ def test_a_llama_cpp_model_refuses_settings_whose_memory_was_not_measured():
     assert catalog.memory_bytes("granite-4.2-30b") == 0
 
 
+def test_the_config_stays_readable_for_the_panel_with_broken_model_storage(tmp_path):
+    (tmp_path / "local-llm").mkdir()
+    (tmp_path / "local-llm/model-dir").symlink_to(tmp_path / "gone")
+    script = Path(catalog.__file__).with_name("llm")
+    environment = {"PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path)}
+    # The panel reads both streams as one.
+    answer = subprocess.run([str(script), "config"], check=True, text=True, env=environment,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT).stdout
+    assert json.loads(answer)["models"]
+
+
 def test_every_model_is_listed_in_a_group_ranked_by_score():
     script = Path(catalog.__file__).with_name("llm")
     listed = subprocess.run([str(script), "list"], check=True, text=True, capture_output=True).stdout

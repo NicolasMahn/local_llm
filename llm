@@ -576,7 +576,8 @@ raw_config() {
   local model sep="" ready
   printf '{"budget": %s, "models": [' "$MEMORY_BUDGET"
   for model in "${MODELS[@]}"; do
-    downloaded "$(field "$model" 4)" && ready=true || ready=false
+    # The panel reads both streams as one, and health.py reports storage problems.
+    downloaded "$(field "$model" 4)" 2>/dev/null && ready=true || ready=false
     printf '%s{"name": "%s", "port": %s, "share": %s, "repo": "%s", "downloaded": %s, "fast_kernels": %s}' "$sep" \
       "$(field "$model" 1)" "$(field "$model" 2)" "$(field "$model" 3)" "$(field "$model" 4)" "$ready" \
       "$(fast_kernel_mode "$(field "$model" 1)")"

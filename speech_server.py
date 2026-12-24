@@ -29,6 +29,7 @@ import torch
 import uvicorn
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
+from jinja2 import TemplateError
 from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 
 log = logging.getLogger("uvicorn.error")
@@ -126,7 +127,7 @@ def create_app(transcriber, name: str, max_seconds: int) -> FastAPI:
                               f"this one has {audio.size / SAMPLE_RATE:.0f} s.")
         try:
             text = transcriber.transcribe(audio, language or None, transcript_mode)
-        except ValueError as exc:  # such as a language the model does not know
+        except TemplateError as exc:  # how the model's template refuses a language it does not know
             return error(400, str(exc))
         except torch.AcceleratorError:
             # The GPU context does not recover from these: every later request

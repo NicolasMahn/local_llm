@@ -12,6 +12,7 @@ pytest.importorskip("soxr", reason="runs in the speech image")
 import numpy  # noqa: E402
 import soundfile  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
+from jinja2 import TemplateError  # noqa: E402
 
 from monitor import server_metric  # noqa: E402
 from speech_server import create_app  # noqa: E402
@@ -29,7 +30,7 @@ class Listener:
 
     def transcribe(self, audio, language, mode):
         if language == "xx":
-            raise ValueError("Unsupported language: xx")
+            raise TemplateError("Unsupported language: 'xx'")  # as the checkpoint's template does
         self.heard.append((audio, language, mode))
         self.completed += 1
         return "Hallo there."
