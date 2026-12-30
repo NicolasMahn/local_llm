@@ -253,6 +253,7 @@ GROUPS = {
 # What each model is, for visitors who have never heard of it (visitors.py).
 ABOUT = {
     "qwen3.8-27b": "Alibaba's careful one, for hard tasks.",
+    "qwen4-35b-a3b": "Alibaba's newest, for agents and code. Sees pictures.",
     "gemma-4-31b": "Google's largest Gemma. Sees pictures and videos.",
     "gemma-4-26b": "Google's fast one. Sees pictures and videos.",
     "gemma-4-12b": "A small one from Google that sees and hears.",
