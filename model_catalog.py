@@ -128,13 +128,13 @@ MODELS = {
                          "tools": True, "structured_output": True},
     },
     "minicpm5-2b": {
-        "port": 8025, "share": 0.06,
+        "port": 8025, "share": 0.09,
         "source": "openbmb/MiniCPM5-2B",
         "repo": "cyankiwi/MiniCPM5-2B-AWQ-INT4",
         "revision": "fd622ce683e142b56a8ed78fa8a649a7254041f5",
         "quantization": "compressed-tensors INT4 asymmetric group32, BF16 activations",
         "reasoning_parser": "qwen3", "tool_parser": "minicpm5",
-        "context": 32768, "max_seqs": 16,
+        "context": 131072, "max_seqs": 16,  # its full length; 5.3 GiB of KV cache
         "capabilities": {"input": ["text"], "reasoning": True, "thinking_toggle": True,
                          "tools": True, "structured_output": True},
     },
