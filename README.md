@@ -259,9 +259,9 @@ show when someone sits at the computer. Coarse values make that harder to see,
 not impossible: whoever writes them down for days still finds a pattern. The
 answer is made at most once a minute, however many visitors ask.
 
-"Ask for a key" leads to LinkedIn. A request arrives there as a message, the
-key can go back the same way, LinkedIn keeps floods out, and nothing about
-anyone is stored here. Make the key yourself, as above.
+"Ask for a key" shows the owner's email address. The key can go back the same
+way, and nothing about anyone is stored here. The address is public, so expect
+some spam. Make the key yourself, as above.
 
 ## Waking the computer over the network
 

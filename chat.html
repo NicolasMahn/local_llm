@@ -183,7 +183,8 @@
   #public-note { color: var(--muted); font-size: 13px; margin: -8px 0 0 12px; }
   #public-models .about { grid-column: 1; }
   #public-models .state { grid-column: 2; grid-row: 1; margin-right: 6px; }
-  #ask { align-self: flex-start; color: var(--accent); font-weight: 600; margin-left: 12px; }
+  #ask { margin: 0 0 0 12px; }
+  #ask a { color: var(--accent); font-weight: 600; }
 
   /* Empty state: the API addresses. */
   #welcome { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-height: 100%; padding-top: 24px; padding-bottom: 24px; }
@@ -307,7 +308,7 @@
       <button>Save</button>
     </form>
     <p id="key-error" class="key-error" hidden>This key was not accepted.</p>
-    <a id="ask" href="https://www.linkedin.com/in/nicolas-mahn-5453691b7" target="_blank" rel="noopener">Ask for a key on LinkedIn</a>
+    <p id="ask">Ask for a key: <a href="mailto:mail@nicolas-mahn.de">mail@nicolas-mahn.de</a></p>
     <div class="tiles" id="public-tiles" hidden></div>
     <p id="public-note" hidden>Average of the last ten minutes</p>
     <div id="public-models"></div>
