@@ -488,6 +488,7 @@
     $("composer").parentElement.hidden = needsKey;
     showPicker(!needsKey);
     $("stats-button").hidden = $("models-button").hidden = needsKey;
+    if (needsKey) $("keys-button").hidden = true; // checkOwner() shows it again
     // A first visit leaves the key box alone: on a phone the keyboard would cover the page.
     if (rejected) $("key").focus();
     else if (!needsKey) $("prompt").focus();
@@ -593,8 +594,14 @@
     select.disabled = !names.length;
     const last = localStorage.getItem("llm-model");
     if (names.includes(last)) select.value = last;
-    if ((!turns.length && !view) || !$("visitor").hidden) showWelcome(false);
+    const signedIn = !$("visitor").hidden;
+    if ((!turns.length && !view) || signedIn) showWelcome(false);
     else showPicker(true);
+    // A key replaced in the middle of a chat goes on with that chat.
+    if (signedIn && turns.length) {
+      $("welcome").hidden = true;
+      $("messages").hidden = $("new-chat").hidden = false;
+    }
     updateSend();
     updateRecord();
     checkProblems();

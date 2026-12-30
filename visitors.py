@@ -45,7 +45,7 @@ def load(stats: dict, now: float) -> dict:
 
 
 def models(states: dict) -> list[dict]:
-    """The models that run or could; one that lacks its files is left out."""
+    """The models that run or could; one the monitor knows cannot start is left out."""
     return [{"name": name, "about": ABOUT.get(name, ""),
              "state": states[name]["state"] if states[name]["state"] in ("live", "starting") else "off"}
             for name in sorted(states, key=shown_order)
