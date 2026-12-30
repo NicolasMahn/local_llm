@@ -23,7 +23,7 @@
 			disable_http_challenge
 		}
 	}
-	# Which models run is nobody's business out there.
+	# For the monitor on this computer. Visitors get /public (visitors.py).
 	respond /health 404
 	# Clients remember an HTTP/3 offer for up to 30 days; this withdraws the one
 	# Caddy made before HTTP/3 was turned off. Harmless to keep.

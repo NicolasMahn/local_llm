@@ -5,6 +5,8 @@ only has to check the key and pick a backend by the request's "model" field.
 It also serves a small test chat page at / for other devices on the network,
 at /stats what monitor.py last measured, for that page's graphs, and at
 /admin/ the control service (control.py), which starts and stops models.
+Someone without a key sees at /public which models there are and roughly how
+busy the computer is (visitors.py), and nothing else.
 
 Every path needs a key unless it is in PUBLIC. Keys come in three roles: an
 API key, which sits in clients, reaches the models and the measurements; an
@@ -31,6 +33,7 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException
 
 from keys import Keys
+from visitors import Visitors
 
 # uvicorn's logger, so refusals land in ./llm logs gateway next to the access lines.
 log = logging.getLogger("uvicorn.error")
@@ -50,10 +53,11 @@ OWNER_KEY = os.environ["LLM_OWNER_KEY"]
 keys = Keys(Path(os.environ.get("LLM_KEYS_FILE", "/keys/keys.json")),
             {"api": os.environ["LLM_API_KEY"], "admin": os.environ["LLM_ADMIN_KEY"]})
 STATS = Path("/state/stats.json")
+visitors = Visitors(STATS)
 CONTROL = "/control/control.sock"
 # The page holds no key, it asks the visitor for one; /health says only
-# that the gateway answers, for the monitor.
-PUBLIC = {"/", "/health"}
+# that the gateway answers, for the monitor; /public is made for strangers.
+PUBLIC = {"/", "/health", "/public"}
 # No request is read into memory beyond this; the chat page's largest
 # attachment is 50 MB, which base64 grows by a third.
 LARGEST_BODY = 100 * 1024**2
@@ -223,6 +227,11 @@ async def chat_page():
         "content-security-policy": PAGE_POLICY.format(nonce=nonce), "referrer-policy": "no-referrer",
         "cache-control": "no-store",
     })
+
+
+@app.get("/public")
+async def for_visitors():
+    return visitors.view() or error(503, "Nothing is being measured right now.")
 
 
 @app.get("/stats")
