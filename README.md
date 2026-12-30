@@ -144,7 +144,8 @@ Small images are enlarged to 400k pixels: below that it read a large "4711"
 as "411".
 
 The gateway listens on the local network and wants a key for everything but
-the chat page and a bare `/health`. Three keys, all made on first use:
+the chat page, `/public` (below, "What visitors see") and a bare `/health`.
+Three keys, all made on first use:
 
 - the API key (`~/.config/local-llm/api-key`, `./llm key`) reaches the models
   and the measurements. It is the one that goes into clients;
@@ -229,6 +230,24 @@ starts unblocked.
 The list is `~/.config/local-llm/keys/keys.json`. The gateway rewrites it, so
 edit it only while the gateway is stopped. The owner key is not in it, so it
 can never be blocked.
+
+## What visitors see
+
+Someone who opens the page without a key sees which models run, which could be
+started, and how busy the computer is, from `/public`. They can start, stop and
+ask nothing. There is no view-only key: it would sit in a public page, so it
+would be no key at all.
+
+`visitors.py` builds that answer from named fields, so a measurement added to
+the monitor stays private until it is added there too. The load is an average
+over ten minutes in coarse steps, without a history, because a live curve would
+show when someone sits at the computer. Coarse values make that harder to see,
+not impossible: whoever writes them down for days still finds a pattern. The
+answer is made at most once a minute, however many visitors ask.
+
+"Ask for a key" leads to LinkedIn. A request arrives there as a message, the
+key can go back the same way, LinkedIn keeps floods out, and nothing about
+anyone is stored here. Make the key yourself, as above.
 
 ## Waking the computer over the network
 
