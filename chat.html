@@ -147,8 +147,8 @@
   /* Models: each one's state and what can be done with it now. */
   #models { display: flex; flex-direction: column; gap: 16px; padding-top: 12px; padding-bottom: 24px; }
   .model, .person { display: grid; grid-template-columns: 1fr auto; align-items: center; column-gap: 12px; padding: 8px 6px 8px 12px; }
-  #model-list { display: flex; flex-direction: column; gap: 8px; }
-  #model-list .group { color: var(--muted); font-size: 13px; margin: 8px 0 0 12px; }
+  #model-list, #public-models { display: flex; flex-direction: column; gap: 8px; }
+  :is(#model-list, #public-models) .group { color: var(--muted); font-size: 13px; margin: 8px 0 0 12px; }
   .model + .model, .person + .person { border-top: 1px solid var(--border); }
   .model strong, .person strong { font-weight: 600; overflow-wrap: anywhere; }
   .model p, .person p { margin: 0; font-size: 14px; color: var(--muted); }
@@ -175,7 +175,17 @@
   #keys-note { color: var(--muted); font-size: 13px; margin: 0; }
   #messages { display: flex; flex-direction: column; gap: 20px; padding-top: 12px; padding-bottom: 24px; }
 
-  /* Empty state: the way in (key) and the way out (API addresses). */
+  /* Without a key: what runs here, how busy it is, and how to get one. */
+  #visitor { display: flex; flex-direction: column; gap: 16px; padding-top: 12px; padding-bottom: 32px; }
+  #visitor h1 { font-size: 24px; font-weight: 600; line-height: 1.3; margin: 0; text-wrap: balance; }
+  #public-tiles { grid-template-columns: repeat(3, 1fr); }
+  @media (max-width: 480px) { #public-tiles { grid-template-columns: repeat(2, 1fr); } }
+  #public-note { color: var(--muted); font-size: 13px; margin: -8px 0 0 12px; }
+  #public-models .about { grid-column: 1; }
+  #public-models .state { grid-column: 2; grid-row: 1; margin-right: 6px; }
+  #ask { align-self: flex-start; color: var(--accent); font-weight: 600; margin-left: 12px; }
+
+  /* Empty state: the API addresses. */
   #welcome { display: flex; flex-direction: column; justify-content: center; gap: 16px; min-height: 100%; padding-top: 24px; padding-bottom: 24px; }
   .card { background: var(--surface); border-radius: var(--radius); padding: 6px; }
   .endpoint { display: grid; grid-template-columns: 5.5rem 1fr auto; align-items: center; gap: 8px; padding: 6px 6px 6px 12px; }
@@ -290,12 +300,19 @@
 </header>
 
 <main id="scroller">
-  <div class="column" id="welcome">
+  <div class="column" id="visitor" hidden>
+    <h1>Language models on my own PC</h1>
     <form id="key-form" class="card key-form">
-      <input id="key" type="password" placeholder="API key, from ./llm key" autocomplete="off" aria-label="API key">
+      <input id="key" type="password" placeholder="API key" autocomplete="off" aria-label="API key">
       <button>Save</button>
     </form>
     <p id="key-error" class="key-error" hidden>This key was not accepted.</p>
+    <a id="ask" href="https://www.linkedin.com/in/nicolas-mahn-5453691b7" target="_blank" rel="noopener">Ask for a key on LinkedIn</a>
+    <div class="tiles" id="public-tiles" hidden></div>
+    <p id="public-note" hidden>Average of the last ten minutes</p>
+    <div id="public-models"></div>
+  </div>
+  <div class="column" id="welcome" hidden>
     <div class="card" id="endpoints"></div>
   </div>
   <div class="column" id="messages" hidden></div>
@@ -456,14 +473,15 @@
   }
   const toBottom = () => { $("scroller").scrollTop = $("scroller").scrollHeight; };
 
-  // The key box only shows until a key works; a rejected key brings it back.
+  // Without a key that works, the page is the visitors' one; a rejected key brings it back.
   function showWelcome(needsKey) {
     if (view) setView(null);
-    $("welcome").hidden = false;
+    $("welcome").hidden = needsKey;
+    $("visitor").hidden = !needsKey;
     $("messages").hidden = true;
     $("new-chat").hidden = true;
-    $("key-form").hidden = !needsKey;
-    showEndpoints(!needsKey);
+    if (needsKey) loadVisitor();
+    else showEndpoints();
     $("key").value = key;
     const rejected = needsKey && Boolean(key);
     $("key-form").classList.toggle("rejected", rejected);
@@ -471,7 +489,10 @@
     $("composer").parentElement.hidden = needsKey;
     showPicker(!needsKey);
     $("stats-button").hidden = $("models-button").hidden = needsKey;
-    (needsKey ? $("key") : $("prompt")).focus();
+    if (needsKey) $("keys-button").hidden = true; // checkOwner() shows it again
+    // A first visit leaves the key box alone: on a phone the keyboard would cover the page.
+    if (rejected) $("key").focus();
+    else if (!needsKey) $("prompt").focus();
   }
 
   // With nothing running, the picker's place leads to the model controls instead.
@@ -480,12 +501,56 @@
     $("start-model").hidden = !visible || !$("model").disabled;
   }
 
-  // Everything a client needs; the key joins the addresses once it is known to work.
-  function showEndpoints(withKey) {
+  // --- Visitors: what /public tells anyone (visitors.py).
+
+  async function loadVisitor() {
+    try {
+      const response = await fetch("/public");
+      const seen = response.ok ? await response.json() : null;
+      $("public-tiles").hidden = $("public-note").hidden = $("public-models").hidden = !seen;
+      if (seen) showVisitor(seen);
+    } catch {
+      // Offline for a moment; what is shown stays until the next look.
+    }
+  }
+  setInterval(() => { if (!$("visitor").hidden && !document.hidden) loadVisitor(); }, 60000);
+
+  function showVisitor({models, load}) {
+    const watts = value => value === null ? "–" : `${value} W`;
+    showTiles($("public-tiles"), [
+      ["GPU load", `${load.gpu_percent} %`],
+      ["GPU power", watts(load.gpu_w)],
+      ["CPU power", watts(load.cpu_w)],
+      ["Whole chip", watts(load.power_w)],
+      ["Memory used", `${load.memory_gb} / ${load.memory_total_gb} GB`],
+      ["Tokens per second", String(load.tokens_per_second)],
+    ]);
+    const row = model => {
+      const row = Object.assign(document.createElement("div"), {className: `model ${model.state}`});
+      row.append(Object.assign(document.createElement("strong"), {textContent: model.name}),
+        Object.assign(document.createElement("p"), {className: "about", textContent: model.about}));
+      // "Running" stands above the live ones already, so they get the dot alone.
+      if (model.state !== "off") row.append(Object.assign(document.createElement("p"),
+        {className: "state", textContent: model.state === "starting" ? "starting" : ""}));
+      return row;
+    };
+    const section = (title, members) => {
+      if (!members.length) return [];
+      const card = Object.assign(document.createElement("div"), {className: "card"});
+      card.append(...members.map(row));
+      return [Object.assign(document.createElement("p"), {className: "group", textContent: title}), card];
+    };
+    $("public-models").replaceChildren(
+      ...section("Running", models.filter(model => model.state !== "off")),
+      ...section("Can be started", models.filter(model => model.state === "off")));
+  }
+
+  // Everything a client needs.
+  function showEndpoints() {
     const rows = [
       ["OpenAI", `${location.origin}/v1`],
       ["Anthropic", location.origin],
-      ...(withKey ? [["Key", key, `${key.slice(0, 12)}…`]] : []),
+      ["Key", key, `${key.slice(0, 12)}…`],
     ];
     $("endpoints").replaceChildren(...rows.map(([name, value, shown = value]) => {
       const row = document.createElement("div");
@@ -530,8 +595,14 @@
     select.disabled = !names.length;
     const last = localStorage.getItem("llm-model");
     if (names.includes(last)) select.value = last;
-    if (!turns.length && !view) showWelcome(false);
+    const signedIn = !$("visitor").hidden;
+    if ((!turns.length && !view) || signedIn) showWelcome(false);
     else showPicker(true);
+    // A key replaced in the middle of a chat goes on with that chat.
+    if (signedIn && turns.length) {
+      $("welcome").hidden = true;
+      $("messages").hidden = $("new-chat").hidden = false;
+    }
     updateSend();
     updateRecord();
     checkProblems();
@@ -1183,6 +1254,20 @@
   }
   setInterval(checkProblems, 15000);
 
+  function showTiles(container, tiles) {
+    container.replaceChildren(...tiles.map(([label, value]) => {
+      const tile = Object.assign(document.createElement("div"), {className: "tile"});
+      tile.append(Object.assign(document.createElement("span"), {textContent: label}),
+                  Object.assign(document.createElement("strong"), {textContent: value}));
+      return tile;
+    }));
+    // A value too long for its tile shrinks instead of spilling out.
+    for (const value of container.querySelectorAll("strong")) {
+      for (let size = 24; value.scrollWidth > value.clientWidth && size > 12; size--)
+        value.style.fontSize = `${size - 1}px`;
+    }
+  }
+
   function renderStats(s) {
     showProblems(s.problems ?? []);
     const price = s.price_ct_per_kwh;
@@ -1193,17 +1278,7 @@
       ["Price now", price === null ? "–" : `${Math.round(price)} ct/kWh`],
       ["Memory used", `${Math.round(s.all_memory.gpu_gb + s.all_memory.other_gb)} / ${Math.round(s.all_memory.total_gb)} GB`],
     ];
-    $("tiles").replaceChildren(...tiles.map(([label, value]) => {
-      const tile = Object.assign(document.createElement("div"), {className: "tile"});
-      tile.append(Object.assign(document.createElement("span"), {textContent: label}),
-                  Object.assign(document.createElement("strong"), {textContent: value}));
-      return tile;
-    }));
-    // A value too long for its tile shrinks instead of spilling out.
-    for (const value of $("tiles").querySelectorAll("strong")) {
-      for (let size = 24; value.scrollWidth > value.clientWidth && size > 12; size--)
-        value.style.fontSize = `${size - 1}px`;
-    }
+    showTiles($("tiles"), tiles);
 
     if (!$("charts").children.length) {
       $("charts").replaceChildren(...CHARTS.map(spec => {

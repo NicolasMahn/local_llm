@@ -250,6 +250,27 @@ GROUPS = {
     },
 }
 
+# What each model is, for visitors who have never heard of it (visitors.py).
+ABOUT = {
+    "qwen3.8-27b": "Alibaba's careful one, for hard tasks.",
+    "gemma-4-31b": "Google's largest Gemma. Sees pictures and videos.",
+    "gemma-4-26b": "Google's fast one. Sees pictures and videos.",
+    "gemma-4-12b": "A small one from Google that sees and hears.",
+    "muse-glimmer-30b": "Meta's model for agents. Sees pictures and videos.",
+    "qwen3-omni-30b": "Alibaba's fast one that sees and hears.",
+    "granite-4.2-30b": "IBM's model for text and tools.",
+    "granite-4.2-3b": "IBM's tiny one, for text and tools.",
+    "nemotron-3.5-lightning-30b-a3b": "NVIDIA's fast one, also in long conversations.",
+    "nemotron-3-nano-4b": "NVIDIA's tiny one, for text and tools.",
+    "olmo-3.1-32b-think": "From the research institute Ai2. Always thinks before it answers.",
+    "nanbeige-4.3-33b": "Nanbeige's slow and thorough one.",
+    "mistral-small-3.2-24b": "From Mistral in France. Sees pictures.",
+    "ministral-3-3b": "Mistral's tiny one. Sees pictures.",
+    "minicpm5-2b": "The fastest one to chat with, from OpenBMB.",
+    "inkling-2-mini": "From Thinking Machines. Sees pictures.",
+    "cohere-transcribe-2": "Turns speech into text, in 14 languages.",
+}
+
 
 def group(name):
     """The group a model is listed in; a copy goes with its original."""
