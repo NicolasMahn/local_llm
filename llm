@@ -36,6 +36,8 @@ STATE_DIR=${XDG_STATE_HOME:-$HOME/.local/state}/local-llm # monitor.py writes st
 # The models that should run: `up <name>` adds to it, `stop` takes out, `down`
 # empties it, and a plain `up` (the control service runs one at boot) starts them.
 WANTED_FILE=$STATE_DIR/wanted
+# Started by hand only: kept off the wanted list, so a boot never brings them back.
+BY_HAND=(qwen4-35b-a3b)
 CONTROL_DIR=${XDG_RUNTIME_DIR:-/tmp}/local-llm # control.py's socket, for the gateway
 
 # name | port | GPU memory share | Hugging Face repo | extra vLLM flags
@@ -239,6 +241,7 @@ owner_key() { make_key "$OWNER_KEY_FILE" sk-owner; }
 # Edits to the wanted list take turns: the control service may stop one model
 # while another starts.
 want() {
+  [[ " ${BY_HAND[*]} " == *" $1 "* ]] && return 0
   mkdir -p "$STATE_DIR"
   (
     flock 8
@@ -504,9 +507,15 @@ up() {
     [[ $name == *-copy ]] || want "$name"
     checkpoint=$(field "$model" 4)
     if [[ $(field "$model" 6) == llama.cpp ]]; then
-      # No build context: the Containerfile fetches its pinned sources itself.
-      podman image exists "$(field "$model" 7)" ||
-        podman build -t "$(field "$model" 7)" - <"$HERE/Containerfile.llama-cpp" || { failed=1; continue; }
+      # An image named localhost/ is built here, without a build context: the
+      # Containerfile fetches its pinned sources itself. Any other one is a
+      # published image, pinned by digest, and only fetched.
+      if ! podman image exists "$(field "$model" 7)"; then
+        case $(field "$model" 7) in
+          localhost/*) podman build -t "$(field "$model" 7)" - <"$HERE/Containerfile.llama-cpp" ;;
+          *) podman pull "$(field "$model" 7)" >/dev/null ;;
+        esac || { failed=1; continue; }
+      fi
       # llama.cpp takes what the model needs rather than a share; the share
       # only books its place in the memory budget.
       # shellcheck disable=SC2046  # both columns are meant to split into words

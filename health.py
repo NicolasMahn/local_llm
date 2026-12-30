@@ -337,7 +337,8 @@ class Containers:
             if "KeyboardInterrupt: terminated" in log:
                 self._reasons[key] = TERMINATED
                 return TERMINATED
-            if LLAMA_CPP_START in log:
+            # A long run's last 300 lines no longer hold llama-server's start line.
+            if LLAMA_CPP_START in log or "llama-server" in (container.get("Command") or []):
                 self._reasons[key] = self.llama_cpp_reason(log, container["ExitCode"])
                 return self._reasons[key]
             errors = [line for line in log.splitlines()
@@ -358,7 +359,11 @@ class Containers:
         """While loading, the first error is the cause. Otherwise a crash is
         what ends the log, after its last ordinary line; failed requests are
         logged as errors too and never count. A silent kill outranks it."""
-        loading, loaded, serving = log.rsplit(LLAMA_CPP_START, 1)[-1].partition(LLAMA_CPP_LOADED)
+        _, started, run = log.rpartition(LLAMA_CPP_START)
+        loading, loaded, serving = run.partition(LLAMA_CPP_LOADED)
+        if not started:
+            # Loading scrolled out of the log long ago: all of this is serving.
+            loading, loaded, serving = "", True, run
         tail = serving if loaded else loading
         ordinary = list(LLAMA_CPP_INFO.finditer(tail))
         tail = tail[ordinary[-1].end():] if ordinary else tail
