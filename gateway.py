@@ -22,6 +22,7 @@ import os
 import secrets
 import time
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Literal
 
@@ -55,6 +56,7 @@ keys = Keys(Path(os.environ.get("LLM_KEYS_FILE", "/keys/keys.json")),
 STATS = Path("/state/stats.json")
 visitors = Visitors(STATS)
 CONTROL = "/control/control.sock"
+PRIVATE = Path("/control/private")
 # The page holds no key, it asks the visitor for one; /health says only
 # that the gateway answers, for the monitor; /public is made for strangers.
 PUBLIC = {"/", "/health", "/public"}
@@ -241,8 +243,24 @@ async def stats():
     return FileResponse(STATS, media_type="application/json")
 
 
+def private_chats(request: Request) -> dict[str, Path]:
+    # Socket activation lets the desktop discover a model without loading it.
+    # Only the built-in desktop key over direct loopback may see or use one.
+    if (request.client is None or request.client.host not in ("127.0.0.1", "::1")
+            or any(h == "forwarded" or h.startswith("x-forwarded-") for h in request.headers)
+            or not is_key(sent_key(request), os.environ["LLM_API_KEY"])):
+        return {}
+    return {p.stem: p for p in sorted(PRIVATE.glob("*.sock"))
+            if p.stem not in BACKENDS and not p.is_symlink() and p.is_socket()}
+
+
+@cache
+def private_client(path: Path) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.AsyncHTTPTransport(uds=str(path)), timeout=None)
+
+
 @app.get("/v1/models")
-async def list_models():
+async def list_models(request: Request):
     models = []
     for url in BACKENDS.values():
         try:
@@ -252,6 +270,9 @@ async def list_models():
                 models.append(model | {"capabilities": capabilities} if capabilities is not None else model)
         except (httpx.HTTPError, KeyError, ValueError):
             pass  # A backend that is still loading just isn't listed yet.
+    for name in private_chats(request):
+        models.append({"id": name, "object": "model", "owned_by": "local",
+                       "capabilities": {"tools": False, "reasoning": False, "input": ["text"]}})
     return {"object": "list", "data": models}
 
 
@@ -339,9 +360,12 @@ async def proxy(path: str, request: Request):
             return error(400, "Request body must be a JSON object.")
     if not isinstance(model, str):
         return error(400, "Request model must be a string.")
-    if model not in BACKENDS:
+    socket = None
+    if model not in BACKENDS and path == "chat/completions":
+        socket = private_chats(request).get(model)
+    if model not in BACKENDS and socket is None:
         return error(404, f"Unknown model {model!r}. Available: {sorted(BACKENDS)}")
-    if refusal := not_live(model):
+    if socket is None and (refusal := not_live(model)):
         # The client sees the reason, but nobody here did: a 503 burst from a
         # dictation app (2026-11-10) could not be traced to a model or a cause.
         log.warning("Refused %s for %s: %s", model, request.client.host,
@@ -353,14 +377,16 @@ async def proxy(path: str, request: Request):
         for key, value in request.headers.items()
         if key.lower() not in ("host", "content-length", "authorization", "x-api-key")
     }
+    if socket is not None:
+        backend = private_client(socket)
+        outgoing = backend.build_request("POST", "http://local/v1/chat/completions",
+                                         content=body, headers={"content-type": "application/json"})
+    else:
+        backend = client
+        outgoing = backend.build_request("POST", f"{BACKENDS[model]}/v1/{path}",
+                                         content=body, headers=headers, params=request.query_params)
     try:
-        upstream = await unless_hung_up(request, client.send(
-            client.build_request(
-                "POST", f"{BACKENDS[model]}/v1/{path}", content=body, headers=headers,
-                params=request.query_params,
-            ),
-            stream=True,
-        ))
+        upstream = await unless_hung_up(request, backend.send(outgoing, stream=True))
     except httpx.HTTPError as exc:
         return error(502, f"{model} is not answering: {exc}")
     if upstream is None:
