@@ -47,3 +47,33 @@ assert.equal(model.value, "regular");
 assert.equal(canSend(), true);
 """
     subprocess.run(["node", "--input-type=module", "-e", harness + picker + scenario], check=True)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Chat scrolling check needs Node.js")
+def test_opening_the_keyboard_keeps_the_latest_reply_in_view_but_not_an_older_one():
+    page = Path(__file__).with_name("chat.html").read_text()
+    scrolling = page[page.index("  function nearBottom"):page.index("  // Without a key that works")]
+    harness = """
+import assert from "node:assert/strict";
+const scroller = {scrollHeight: 2000, clientHeight: 700, scrollTop: 1300}, messages = {hidden: false};
+const $ = id => ({scroller, messages})[id];
+let resized;
+class ResizeObserver { constructor(callback) { resized = callback; } observe() {} }
+"""
+    scenario = """
+const resize = height => { scroller.clientHeight = height; resized(); };
+resize(400);
+assert.equal(scroller.scrollTop, scroller.scrollHeight);
+scroller.scrollTop = 1600;
+resize(700);
+scroller.scrollTop = 300;
+resize(400);
+assert.equal(scroller.scrollTop, 300);
+// The key forms share the scroller; their focused field must not be scrolled away.
+resize(700);
+scroller.scrollTop = 1300;
+messages.hidden = true;
+resize(400);
+assert.equal(scroller.scrollTop, 1300);
+"""
+    subprocess.run(["node", "--input-type=module", "-e", harness + scrolling + scenario], check=True)

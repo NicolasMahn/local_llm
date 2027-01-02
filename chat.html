@@ -486,11 +486,20 @@
 
   // --- Page state
 
-  function nearBottom() {
+  function nearBottom(slack = 120) {
     const s = $("scroller");
-    return s.scrollHeight - s.scrollTop - s.clientHeight < 120;
+    return s.scrollHeight - s.scrollTop - s.clientHeight < slack;
   }
   const toBottom = () => { $("scroller").scrollTop = $("scroller").scrollHeight; };
+
+  // A phone's keyboard takes its space from the chat. Whoever was reading the
+  // latest reply still sees it above the keyboard.
+  let chatHeight = $("scroller").clientHeight;
+  new ResizeObserver(() => {
+    const lost = chatHeight - $("scroller").clientHeight;
+    chatHeight -= lost;
+    if (lost > 0 && !$("messages").hidden && nearBottom(120 + lost)) toBottom();
+  }).observe($("scroller"));
 
   // Without a key that works, the page is the visitors' one; a rejected key brings it back.
   function showWelcome(needsKey) {
