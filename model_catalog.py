@@ -415,6 +415,21 @@ def complete(path, files=None):
         return False
 
 
+def downloaded(repo):
+    """Whether everything a model needs is on this computer, for any model in `llm`."""
+    from health import storage_error
+
+    found = for_repo(repo)
+    if found:
+        path = snapshot(repo)
+        return not storage_error(path) and complete(path, checkpoint_files(found[1]))
+    # Looking into the cache first could trigger an absent archive automount.
+    if cache_error(repo):
+        return False
+    snapshots = sorted((cache_root(repo) / "hub" / ("models--" + repo.replace("/", "--")) / "snapshots").glob("*/"))
+    return bool(snapshots) and not storage_error(snapshots[-1]) and complete(snapshots[-1])
+
+
 def flags(model):
     if engine(model) == "llama.cpp":
         return llama_flags(model)
@@ -701,6 +716,10 @@ def main():
     elif command == "enrich":
         config = json.load(sys.stdin)
         for model in config["models"]:
+            try:
+                model["downloaded"] = downloaded(model["repo"])
+            except (OSError, ValueError):
+                model["downloaded"] = False  # health.py reports storage problems.
             if model["name"] in MODELS:
                 model.update(MODELS[model["name"]])
                 model.setdefault("tuning", "baseline; serving measurements pending")
@@ -730,14 +749,8 @@ def main():
         print(serving_layout(sys.argv[2])[2])
     elif command == "contains":
         sys.exit(sys.argv[2] not in MODELS)
-    elif command == "complete":
-        from health import storage_error
-
-        if storage_error(sys.argv[2]):
-            sys.exit(1)
-        found = next((model for model in MODELS.values()
-                      if snapshot(model["repo"]) == Path(sys.argv[2])), None)
-        sys.exit(not complete(sys.argv[2], checkpoint_files(found) if found else None))
+    elif command == "downloaded":
+        sys.exit(not downloaded(sys.argv[2]))
     elif command == "check-storage":
         from health import storage_error
 
