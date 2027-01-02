@@ -60,6 +60,7 @@
   }
   button, input, textarea, select { font: inherit; color: inherit; }
   button { cursor: pointer; }
+  button:active { opacity: 0.6; }
   svg { width: 20px; height: 20px; fill: none; stroke: currentColor;
         stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   [hidden] { display: none !important; }
@@ -232,6 +233,7 @@
   .dots i:nth-child(3) { animation-delay: 0.3s; }
   @keyframes pulse { 0%, 80%, 100% { opacity: 0.25; } 40% { opacity: 1; } }
   @media (prefers-reduced-motion: reduce) { .dots i { animation: none; opacity: 0.6; } }
+  #loading { display: flex; justify-content: center; padding-top: 32px; padding-bottom: 32px; color: var(--muted); }
 
   footer { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
   #composer {
@@ -273,6 +275,18 @@
     background: var(--text); color: var(--background);
   }
   .send:disabled { background: var(--border); color: var(--muted); cursor: default; }
+
+  /* Waiting for the server (busy() below): a ring takes the label's place, so the size stays. */
+  button[aria-busy="true"] { position: relative; }
+  button[aria-busy="true"], button[aria-busy="true"]:disabled { color: transparent; }
+  button[aria-busy="true"]::after {
+    content: ""; position: absolute; inset: 0; margin: auto; width: 16px; height: 16px;
+    border: 2px solid var(--muted); border-right-color: transparent; border-radius: 50%;
+    animation: turn 0.8s linear infinite;
+  }
+  .key-form button[aria-busy="true"]::after { border-color: var(--on-accent); border-right-color: transparent; }
+  @keyframes turn { to { transform: rotate(1turn); } }
+  @media (prefers-reduced-motion: reduce) { button[aria-busy="true"]::after { animation-duration: 3s; } }
 </style>
 </head>
 <body>
@@ -344,6 +358,9 @@
     </form>
     <div class="card" id="key-list"></div>
     <p id="keys-note" hidden></p>
+  </div>
+  <div class="column" id="loading" role="status" aria-label="Loading" hidden>
+    <span class="dots"><i></i><i></i><i></i></span>
   </div>
 </main>
 
@@ -497,10 +514,11 @@
     else if (!needsKey) $("prompt").focus();
   }
 
-  // With nothing running, the picker's place leads to the model controls instead.
+  // With nothing running, the picker's place leads to the model controls instead,
+  // unless they are open already and the button would do nothing.
   function showPicker(visible) {
     $("model").parentElement.hidden = !visible || $("model").disabled;
-    $("start-model").hidden = !visible || !$("model").disabled;
+    $("start-model").hidden = !visible || !$("model").disabled || view === "models";
   }
 
   // --- Visitors: what /public tells anyone (visitors.py).
@@ -618,6 +636,21 @@
     send.disabled = !streaming && ((!$("prompt").value.trim() && !pending.length) || $("model").disabled);
   }
 
+  // Every button that waits for something runs it through here, so a press shows
+  // at once, cannot be repeated meanwhile, and says so when it fails.
+  async function busy(button, run) {
+    button.disabled = true;
+    button.ariaBusy = "true";
+    try {
+      await run();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      button.disabled = false;
+      button.ariaBusy = null;
+    }
+  }
+
   function addMessage(className) {
     $("welcome").hidden = true;
     $("messages").hidden = false;
@@ -685,6 +718,8 @@
     let answer = "", thinking = false;
     streaming = new AbortController();
     updateSend();
+    // Packing up a chat with a video in it blocks the page, so the dots are painted first.
+    await new Promise(painted => requestAnimationFrame(() => setTimeout(painted)));
 
     try {
       const response = await fetch("/v1/chat/completions", {
@@ -900,6 +935,7 @@
 
   let view = null; // "stats", "models", "keys" or null for the chat
   let viewTimer = null;
+  const loadedViews = new Set(); // these have something to show while they refresh
 
   function setView(name) {
     if (view) {
@@ -909,13 +945,18 @@
     }
     view = name;
     $("composer").parentElement.hidden = Boolean(view);
+    $("loading").hidden = !view || loadedViews.has(view);
+    showPicker(true);
     if (!view) return;
     $(view).hidden = false;
     $(`${view}-button`).classList.add("active");
     $("welcome").hidden = $("messages").hidden = true;
     const [load, poll, every] = {stats: [loadStats, loadStats, 2000], models: [loadAdmin, pollAdmin, 3000],
                                  keys: [loadKeys, loadKeys, 5000]}[view];
-    load();
+    load().finally(() => {
+      loadedViews.add(name);
+      if (view === name) $("loading").hidden = true;
+    });
     viewTimer = setInterval(poll, every);
   }
 
@@ -1023,7 +1064,7 @@
       actions.append(...shown.actions.map(action => {
         const button = Object.assign(document.createElement("button"),
           {type: "button", textContent: action[0].toUpperCase() + action.slice(1)});
-        button.onclick = () => act(shown.name, action, button);
+        button.onclick = () => busy(button, () => act(shown.name, action));
         return button;
       }));
       row.append(Object.assign(document.createElement("strong"), {textContent: shown.name}), actions, state,
@@ -1040,8 +1081,7 @@
       [Object.assign(document.createElement("p"), {className: "group", textContent: title}), card(members)]));
   }
 
-  async function act(name, action, button) {
-    button.disabled = true;
+  async function act(name, action) {
     try {
       let response = await admin(`models/${name}/${action}`, "POST");
       if (!response) return;
@@ -1056,11 +1096,8 @@
         body = await response.json();
       }
       if (!response.ok) toast(body.error?.message ?? response.statusText);
-    } catch (error) {
-      toast(error.message);
     } finally {
-      shownModels = null;
-      loadAdmin();
+      await loadAdmin(); // the button stays busy until the list shows what it did
     }
   }
 
@@ -1147,26 +1184,20 @@
       // The link saves the key in the page that opens it (keyFromLink).
       actions.append(copyButton("link", "Copy a link that signs in with this key", `${location.origin}/#api=${entry.key}`),
         copyButton("copy", "Copy the key", entry.key));
-      const change = (label, run) => {
+      const change = (label, run, question) => {
         const button = Object.assign(document.createElement("button"), {type: "button", textContent: label});
-        button.onclick = async () => {
-          button.disabled = true;
+        button.onclick = () => (!question || confirm(question)) && busy(button, async () => {
           try {
             await run();
-          } catch (error) {
-            toast(error.message);
           } finally {
-            shownKeys = null;
-            loadKeys();
+            await loadKeys();
           }
-        };
+        });
         actions.append(button);
       };
       change(entry.blocked ? "Unblock" : "Block", () => keyAction(`keys/${entry.name}/${entry.blocked ? "unblock" : "block"}`, "POST"));
-      if (!entry.built_in) change("Delete", async () => {
-        if (confirm(`Delete ${entry.name}'s key? Whoever has it loses access for good.`))
-          await keyAction(`keys/${entry.name}`, "DELETE");
-      });
+      if (!entry.built_in) change("Delete", () => keyAction(`keys/${entry.name}`, "DELETE"),
+        `Delete ${entry.name}'s key? Whoever has it loses access for good.`);
       usageLines[entry.name] = Object.assign(document.createElement("p"), {className: "state", textContent: describeKey(entry)});
       row.append(Object.assign(document.createElement("strong"), {textContent: entry.name}), actions, usageLines[entry.name]);
       return row;
@@ -1182,17 +1213,14 @@
     return answer;
   }
 
-  $("new-key").addEventListener("submit", async event => {
+  $("new-key").addEventListener("submit", event => {
     event.preventDefault();
-    try {
+    busy(event.submitter, async () => {
       const made = await keyAction("keys", "POST", {name: $("new-key-name").value.trim(), role: $("new-key-role").value});
       $("new-key-name").value = "";
+      await loadKeys();
       toast(`Made a key for ${made.name}; copy it or its link below.`);
-    } catch (error) {
-      toast(error.message);
-    }
-    shownKeys = null;
-    loadKeys();
+    });
   });
   $("keys-button").addEventListener("click", () => toggleView("keys"));
 
@@ -1476,7 +1504,7 @@
     event.preventDefault();
     key = $("key").value.trim();
     localStorage.setItem("llm-key", key);
-    loadModels();
+    busy(event.submitter, loadModels);
   });
 
   $("composer").addEventListener("submit", event => {
@@ -1516,19 +1544,23 @@
     $("file").accept = types.join(",");
     $("file").click();
   });
-  $("file").addEventListener("change", () => { addFiles([...$("file").files]); $("file").value = ""; });
-  $("record").addEventListener("click", record);
+  $("file").addEventListener("change", () => {
+    const files = [...$("file").files];
+    $("file").value = "";
+    busy($("attach"), () => addFiles(files)); // measuring a long video takes seconds
+  });
+  $("record").addEventListener("click", () => busy($("record"), record));
 
   $("stats-button").addEventListener("click", () => toggleView("stats"));
   $("models-button").addEventListener("click", () => toggleView("models"));
-  $("start-model").addEventListener("click", () => view !== "models" && toggleView("models"));
+  $("start-model").addEventListener("click", () => toggleView("models"));
   window.addEventListener("resize", () => lastStats && view === "stats" && renderStats(lastStats));
 
   $("admin-form").addEventListener("submit", event => {
     event.preventDefault();
     adminKey = $("admin-key").value.trim();
     localStorage.setItem("llm-admin-key", adminKey);
-    loadAdmin();
+    busy(event.submitter, loadAdmin);
     checkOwner();
   });
 
@@ -1547,7 +1579,10 @@
   });
 
   updateSend();
-  key ? loadModels() : showWelcome(true);
+  if (key) {
+    $("loading").hidden = false;
+    loadModels().catch(error => toast(error.message)).finally(() => { $("loading").hidden = !view || loadedViews.has(view); });
+  } else showWelcome(true);
 </script>
 </body>
 </html>

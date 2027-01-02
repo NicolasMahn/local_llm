@@ -197,6 +197,21 @@ def test_incomplete_or_unsafe_shards_are_not_admitted(tmp_path):
     assert not catalog.complete(tmp_path)
 
 
+@pytest.mark.parametrize("repo, revision", [
+    ("RedHatAI/Qwen3.8-27B-INT4", "0123abc"),  # one of those listed in `llm`, at whatever revision is there
+    (catalog.MODELS["granite-4.2-30b"]["repo"], catalog.MODELS["granite-4.2-30b"]["revision"]),
+])
+def test_a_model_counts_as_downloaded_once_its_cached_files_are_whole(configured_dir, monkeypatch, tmp_path, repo, revision):
+    monkeypatch.setattr(catalog, "HF_CACHE", tmp_path)
+    assert not catalog.downloaded(repo)
+    checkpoint = tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
+    checkpoint.mkdir(parents=True)
+    (checkpoint / "config.json").write_text("{}")
+    assert not catalog.downloaded(repo)
+    (checkpoint / "model.safetensors").write_bytes(b"test")
+    assert catalog.downloaded(repo)
+
+
 def test_capabilities_and_launch_parsers_match_the_exact_model_generation():
     granite = catalog.MODELS["granite-4.2-30b"]
     assert granite["reasoning_parser"] == "qwen3"
