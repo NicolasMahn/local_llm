@@ -370,15 +370,11 @@ def test_names_are_unique_and_shared_keys_cannot_be_deleted(web):
     assert "sam" not in {key["name"] for key in web.get("/owner/keys", headers=OWNER).json()}
 
 
-def test_private_chat_is_local_only_and_preserves_the_public_catalog(
-        web, neighbour, backend, monkeypatch, tmp_path):
-    import socket
-
+@pytest.fixture
+def trial_model(monkeypatch, tmp_path):
     folder = tmp_path / "private"
     folder.mkdir()
-    monkeypatch.setattr(gateway, "PRIVATE", folder, raising=False)
-    monkeypatch.setattr(gateway, "client", httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"data": [{"id": "tiny"}]}))))
+    monkeypatch.setattr(gateway, "PRIVATE", folder)
     seen = []
 
     async def chunks():
@@ -394,6 +390,16 @@ def test_private_chat_is_local_only_and_preserves_the_public_catalog(
         return httpx.MockTransport(send)
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+    return folder, seen
+
+
+def test_private_chat_is_local_only_and_preserves_the_public_catalog(
+        web, neighbour, backend, monkeypatch, trial_model):
+    import socket
+
+    folder, seen = trial_model
+    monkeypatch.setattr(gateway, "client", httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": [{"id": "tiny"}]}))))
 
     def models(client, headers):
         return client.get("/v1/models", headers=headers).json()["data"]
@@ -423,3 +429,39 @@ def test_private_chat_is_local_only_and_preserves_the_public_catalog(
         (folder / "trial.sock").unlink()
         assert models(web, KEY) == public
         assert chat(web, KEY).status_code == 404
+
+
+def test_owner_can_chat_with_only_opted_in_sockets_over_https(web, neighbour, keys, backend, control, trial_model):
+    import socket
+
+    folder, seen = trial_model
+    config = keys.path.with_name("owner-chats.json")
+    phone = TestClient(gateway.app, base_url="https://llm.example", client=("203.0.113.9", 50000))
+
+    def chat(client, headers, name="trial"):
+        return client.post("/owner/chat/completions", headers=headers, json=ASK | {"model": name})
+
+    with socket.socket(socket.AF_UNIX) as trial, socket.socket(socket.AF_UNIX) as desktop:
+        trial.bind(str(folder / "trial.sock"))
+        desktop.bind(str(folder / "desktop.sock"))
+        assert phone.get("/owner/models", headers=OWNER).json() == []
+        assert chat(phone, OWNER).status_code == 404
+        config.write_text(json.dumps({"trial": "Personal", "absent": "Personal", "tiny": "Personal"}))
+        for client, headers in ((phone, ADMIN), (phone, KEY), (neighbour, OWNER)):
+            assert client.get("/owner/models", headers=headers).status_code == 403
+            assert chat(client, headers).status_code == 403
+        assert phone.post("/v1/chat/completions", headers=OWNER, json=ASK | {"model": "trial"}).status_code == 404
+        assert phone.get("/owner/models", headers=OWNER).json() == [
+            {"name": "trial", "group": "Personal", "state": "on-demand"}]
+        for name in ("tiny", "desktop", "absent"):
+            assert chat(phone, OWNER, name).status_code == 404
+        assert not seen and not control and not backend
+        response = chat(phone, OWNER)
+        assert response.content == b"data: hello\n\ndata: [DONE]\n\n"
+        assert len(seen) == 1
+        assert not set(seen[0].headers) & {"authorization", "x-api-key"}
+        assert json.loads(seen[0].content) == ASK | {"model": "trial"}
+        config.unlink()
+        assert chat(phone, OWNER).status_code == 404
+        assert chat(phone, OWNER, "desktop").status_code == 404
+        assert web.post("/v1/chat/completions", headers=KEY, json=ASK | {"model": "trial"}).status_code == 200

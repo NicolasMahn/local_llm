@@ -10,8 +10,8 @@ busy the computer is (visitors.py), and nothing else.
 
 Every path needs a key unless it is in PUBLIC. Keys come in three roles: an
 API key, which sits in clients, reaches the models and the measurements; an
-admin key also starts and stops models at /admin/; the owner key also sees,
-makes and blocks the others at /owner/ (keys.py).
+admin key also starts and stops models at /admin/. The owner key manages
+other keys (keys.py) and reaches selected private chats at /owner/.
 """
 
 import asyncio
@@ -125,7 +125,7 @@ async def require_key(request: Request, call_next):
         return error(403, "This key has been blocked.")
     area = path.split("/")[1]  # "admin" for /admin/models
     if area == "owner" and role != "owner":
-        return error(403, "Managing keys takes the owner key, see ./llm owner-key")
+        return error(403, "This action requires the owner key, see ./llm owner-key")
     if area == "admin" and role == "api":
         return error(403, "Starting and stopping models takes an admin key, see ./llm admin-key")
     if area in ("admin", "owner"):
@@ -243,15 +243,34 @@ async def stats():
     return FileResponse(STATS, media_type="application/json")
 
 
+def private_sockets() -> dict[str, Path]:
+    # Discovery must not wake a socket-activated model.
+    return {p.stem: p for p in sorted(PRIVATE.glob("*.sock"))
+            if p.stem not in BACKENDS and not p.is_symlink() and p.is_socket()}
+
+
 def private_chats(request: Request) -> dict[str, Path]:
-    # Socket activation lets the desktop discover a model without loading it.
-    # Only the built-in desktop key over direct loopback may see or use one.
+    # Only the built-in desktop key over direct loopback may use these through /v1.
     if (request.client is None or request.client.host not in ("127.0.0.1", "::1")
             or any(h == "forwarded" or h.startswith("x-forwarded-") for h in request.headers)
             or not is_key(sent_key(request), os.environ["LLM_API_KEY"])):
         return {}
-    return {p.stem: p for p in sorted(PRIVATE.glob("*.sock"))
-            if p.stem not in BACKENDS and not p.is_symlink() and p.is_socket()}
+    return private_sockets()
+
+
+def owner_chats() -> dict[str, tuple[str, Path]]:
+    # Read on each request so removing a name also revokes access from open tabs.
+    try:
+        groups = json.loads(keys.path.with_name("owner-chats.json").read_text())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        log.warning("Cannot read owner-chats.json")
+        return {}
+    if not isinstance(groups, dict):
+        return {}
+    return {name: (groups[name], path) for name, path in private_sockets().items()
+            if isinstance(groups.get(name), str) and groups[name].strip()}
 
 
 @cache
@@ -306,6 +325,17 @@ class NewKey(BaseModel):
     role: Literal["api", "admin"]
 
 
+@app.get("/owner/models")
+async def owner_models():
+    return [{"name": name, "group": group, "state": "on-demand"}
+            for name, (group, _) in owner_chats().items()]
+
+
+@app.post("/owner/chat/completions")
+async def owner_chat(request: Request):
+    return await route_model("chat/completions", request, owner_only=True)
+
+
 @app.get("/owner/keys")
 async def list_keys():
     return keys.listing()
@@ -343,6 +373,10 @@ async def proxy(path: str, request: Request):
     # outside /v1 (cache resets, tokenizer, metrics) that clients have no use for.
     if any(part in (".", "..") for part in path.split("/")):
         return error(404, "Not found")
+    return await route_model(path, request)
+
+
+async def route_model(path: str, request: Request, *, owner_only: bool = False):
     body = await read_body(request)
     if body is None:
         return error(413, f"Requests can be up to {LARGEST_BODY // 1024**2} MB.")
@@ -361,7 +395,12 @@ async def proxy(path: str, request: Request):
     if not isinstance(model, str):
         return error(400, "Request model must be a string.")
     socket = None
-    if model not in BACKENDS and path == "chat/completions":
+    if owner_only:
+        chat = owner_chats().get(model)
+        if chat is None:
+            return error(404, "This model is no longer available for owner chat.")
+        _, socket = chat
+    elif model not in BACKENDS and path == "chat/completions":
         socket = private_chats(request).get(model)
     if model not in BACKENDS and socket is None:
         return error(404, f"Unknown model {model!r}. Available: {sorted(BACKENDS)}")

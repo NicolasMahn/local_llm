@@ -186,12 +186,12 @@ engines' sockets on the network (fixed, see below), the admin key crossing
 the network in plain HTTP and the page allowing any inline script (both
 fixed as described here).
 
-## Desktop-only text models
+## Private text models
 
 A local service can put a user-only, socket-activated Unix socket at
 `$XDG_RUNTIME_DIR/local-llm/private/NAME.sock`. The chat app then sees
-`NAME` in the local model list. Only direct loopback requests with the
-built-in API key can discover or use it. A model in the regular catalog
+`NAME` in the local model list. Through `/v1`, only direct loopback requests
+with the built-in API key can discover or use it. A model in the regular catalog
 keeps its name if both use the same one.
 
 The gateway sends just the JSON body of `POST /v1/chat/completions`.
@@ -199,6 +199,15 @@ The service supplies OpenAI-compatible replies, including streaming, and
 owns its CPU reservation and lifetime. Listing models never wakes it.
 Stop the socket to remove the entry. These services have no panel controls,
 images, tools or reasoning settings.
+
+For phone access, put the socket name and group in
+`~/.config/local-llm/keys/owner-chats.json`, for example `{"trial": "Personal"}`.
+Open the HTTPS page with the owner key in either key box. Under **Models**,
+tap **Chat** in that group. The first message starts the model.
+
+Only the owner can use `GET /owner/models` and `POST /owner/chat/completions`.
+Both check the file on every request. Removing an entry leaves desktop
+access intact. The public catalog and other keys never see this list.
 
 ## Starting and stopping models from anywhere
 

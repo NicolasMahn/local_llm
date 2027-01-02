@@ -604,36 +604,68 @@
     }
   }
 
+  let runningChats = [];
+  let ownerModels = [];
+  let ownerKey = "";
+  let ownerChoice = "";
+
+  async function refreshPicker(chats) {
+    const owned = await checkOwner("models");
+    const models = owned?.ok ? await owned.json() : [];
+    // Keep the header in sync with the Models view without rebuilding an open menu on every poll.
+    if (!chats && JSON.stringify(models) === JSON.stringify(ownerModels)) return;
+    if (chats) runningChats = chats;
+    ownerModels = models;
+    updatePicker();
+  }
+
+  function updatePicker(chosen) {
+    const select = $("model");
+    if (chosen) {
+      localStorage.setItem("llm-model", chosen);
+      ownerChoice = runningChats.includes(chosen) ? "" : chosen;
+    }
+    const last = ownerChoice || localStorage.getItem("llm-model");
+    const personal = ownerModels.map(m => m.name);
+    const available = personal.includes(last);
+    const choices = [...new Set([...runningChats, ...personal])];
+    select.replaceChildren(...(choices.length ? choices : ["no models running"]).map(n => new Option(n)));
+    if (available) ownerChoice = last;
+    // A refresh must never redirect a private conversation to the first live model.
+    select.disabled = !runningChats.length && !available;
+    if (ownerChoice && !available) {
+      select.prepend(Object.assign(new Option("Pick a model", ""), {disabled: true}));
+      select.value = "";
+    } else if (choices.includes(last)) select.value = last;
+    showPicker(true);
+    updateSend();
+    updateRecord();
+  }
+
   async function loadModels() {
     const response = await fetch("/v1/models", {headers: {authorization: `Bearer ${key}`}});
     if (response.status === 401 || response.status === 403) return showWelcome(true);
     // A speech model takes recordings only, so it cannot chat.
     const names = (await response.json()).data
       .filter(m => !m.capabilities?.input || m.capabilities.input.includes("text")).map(m => m.id);
-    const select = $("model");
-    select.replaceChildren(...(names.length ? names : ["no models running"]).map(n => new Option(n)));
-    select.disabled = !names.length;
-    const last = localStorage.getItem("llm-model");
-    if (names.includes(last)) select.value = last;
+    await refreshPicker(names);
     const signedIn = !$("visitor").hidden;
     if ((!turns.length && !view) || signedIn) showWelcome(false);
-    else showPicker(true);
     // A key replaced in the middle of a chat goes on with that chat.
     if (signedIn && turns.length) {
       $("welcome").hidden = true;
       $("messages").hidden = $("new-chat").hidden = false;
     }
-    updateSend();
-    updateRecord();
     checkProblems();
-    checkOwner();
   }
+
+  const canSend = () => !$("model").disabled && Boolean($("model").value && ($("prompt").value.trim() || pending.length));
 
   function updateSend() {
     const send = $("send");
     send.replaceChildren(icon(streaming ? "stop" : "send"));
     send.ariaLabel = streaming ? "Stop" : "Send";
-    send.disabled = !streaming && ((!$("prompt").value.trim() && !pending.length) || $("model").disabled);
+    send.disabled = !streaming && !canSend();
   }
 
   // Every button that waits for something runs it through here, so a press shows
@@ -693,6 +725,8 @@
 
   async function send(text) {
     const model = $("model").value;
+    const personal = ownerChoice === model;
+    const chatKey = personal ? ownerKey : key;
     // Google's advice for Gemma: pictures and videos before the words, audio after them.
     const part = ({kind, url}) => ({type: `${kind}_url`, [`${kind}_url`]: {url}});
     const content = !pending.length ? text : [
@@ -722,13 +756,13 @@
     await new Promise(painted => requestAnimationFrame(() => setTimeout(painted)));
 
     try {
-      const response = await fetch("/v1/chat/completions", {
+      const response = await fetch(personal ? "/owner/chat/completions" : "/v1/chat/completions", {
         method: "POST",
         signal: streaming.signal,
-        headers: {"content-type": "application/json", authorization: `Bearer ${key}`},
+        headers: {"content-type": "application/json", authorization: `Bearer ${chatKey}`},
         body: JSON.stringify({model, messages: forModel(model, conversation), stream: true}),
       });
-      if (response.status === 401) showWelcome(true);
+      if (response.status === 401 && !personal) showWelcome(true);
       if (!response.ok) throw new Error((await response.json()).error?.message ?? response.statusText);
 
       // Server-sent events: "data: {json}" lines, possibly split across chunks.
@@ -960,18 +994,22 @@
     viewTimer = setInterval(poll, every);
   }
 
-  function toggleView(name) {
-    const closing = view === name;
-    setView(closing ? null : name);
-    if (!closing) return;
+  function showChat() {
+    setView(null);
     if (turns.length) $("messages").hidden = false;
     else showWelcome(false);
+  }
+
+  function toggleView(name) {
+    if (view !== name) return setView(name);
+    showChat();
     if (name === "models") loadModels();
   }
 
   // --- Models: started, stopped and restarted by control.py, behind the admin key.
 
   let adminKey = localStorage.getItem("llm-admin-key") || "";
+  let lastAdmin = {models: [], monitor: false};
   let shownModels = null; // what the list shows, so polling only redraws on a change
   let liveModels = null; // names live at the last look, to notice the picker is out of date
 
@@ -997,22 +1035,25 @@
     if (!asking) $("admin-key").focus();
   }
 
-  async function loadAdmin() {
+  async function loadAdmin(refreshOwner = true) {
     try {
-      const response = await admin("models");
+      const [response] = await Promise.all([admin("models"), refreshOwner && refreshPicker()]);
       if (!response) return askForAdminKey();
       $("admin-form").hidden = $("admin-error").hidden = true;
       const body = await response.json();
       if (!response.ok) throw new Error(body.error?.message ?? response.statusText);
-      showModels(body);
+      lastAdmin = body;
+      showModels(lastAdmin);
     } catch (error) {
+      // Socket-activated chats do not depend on the GPU control service.
+      showModels(lastAdmin);
       $("models-note").hidden = false;
       $("models-note").textContent = error.message;
     }
   }
 
   // While the key box waits for a new key, asking again would only be refused again.
-  const pollAdmin = () => $("admin-form").hidden && loadAdmin();
+  const pollAdmin = () => $("admin-form").hidden && loadAdmin(Boolean(ownerKey));
 
   const minutesSince = time => Math.floor((Date.now() - Date.parse(time)) / 60000);
   const forMinutes = time => time && minutesSince(time) >= 1 ? ` for ${minutesSince(time)} min` : "";
@@ -1024,7 +1065,9 @@
     if (model.reason && !model.job) problems.push(model.reason);
     if (model.failed_job) problems.push(`Could not ${model.failed_job.action}: ${model.failed_job.message}`);
     const shown = {name: model.name, group: model.group, state: model.state, problems, waiting: false, actions: []};
-    if (model.job) {
+    if (model.state === "on-demand") {
+      Object.assign(shown, {words: "on demand", actions: ["chat"]});
+    } else if (model.job) {
       Object.assign(shown, {state: "busy", waiting: true, actions: model.job.action === "stop" ? [] : ["stop"],
         words: DOING[model.job.action] + forMinutes(model.state === "starting" ? model.started : model.job.since)});
     } else if (model.state === "off" && model.reason) {
@@ -1052,7 +1095,7 @@
     if (liveModels !== null && live !== liveModels) loadModels();
     liveModels = live;
 
-    const rows = models.map(describe);
+    const rows = [...ownerModels, ...models].map(describe);
     if (JSON.stringify(rows) === shownModels) return;
     shownModels = JSON.stringify(rows);
     const modelRow = shown => {
@@ -1082,6 +1125,13 @@
   }
 
   async function act(name, action) {
+    if (action === "chat") {
+      if (!ownerModels.some(model => model.name === name)) return loadAdmin();
+      updatePicker(name);
+      showChat();
+      $("prompt").focus();
+      return;
+    }
     try {
       let response = await admin(`models/${name}/${action}`, "POST");
       if (!response) return;
@@ -1110,14 +1160,17 @@
     for (const candidate of new Set([adminKey, key].filter(Boolean))) {
       const response = await fetch(`/owner/${path}`, {method, body: body && JSON.stringify(body),
         headers: {authorization: `Bearer ${candidate}`, "content-type": "application/json"}});
+      // Send a chat once with the key that actually listed the model.
+      if (path === "models" && response.ok) ownerKey = candidate;
       if (response.status !== 401 && response.status !== 403) return response;
     }
+    if (path === "models") ownerKey = "";
     return null;
   }
 
   // The keys button shows only to the owner; everyone else never sees it.
-  async function checkOwner() {
-    const response = await owner("keys").catch(() => null);
+  async function checkOwner(path = "keys") {
+    const response = await owner(path).catch(() => null);
     $("keys-button").hidden = !response?.ok;
     if (!response?.ok && view === "keys") toggleView("keys");
     return response;
@@ -1510,8 +1563,8 @@
   $("composer").addEventListener("submit", event => {
     event.preventDefault();
     if (streaming) return streaming.abort();
+    if (!canSend()) return;
     const text = $("prompt").value.trim();
-    if ((!text && !pending.length) || $("model").disabled) return;
     // Refused before the field is emptied, so the words are still there to send elsewhere.
     const refused = refusal($("model").value);
     if (refused) return toast(refused);
@@ -1561,13 +1614,9 @@
     adminKey = $("admin-key").value.trim();
     localStorage.setItem("llm-admin-key", adminKey);
     busy(event.submitter, loadAdmin);
-    checkOwner();
   });
 
-  $("model").addEventListener("change", () => {
-    localStorage.setItem("llm-model", $("model").value);
-    updateRecord();
-  });
+  $("model").addEventListener("change", () => updatePicker($("model").value));
 
   $("new-chat").addEventListener("click", () => {
     setView(null);
