@@ -368,3 +368,58 @@ def test_names_are_unique_and_shared_keys_cannot_be_deleted(web):
     web.post("/owner/keys", json={"name": "sam", "role": "api"}, headers=OWNER)
     assert web.delete("/owner/keys/sam", headers=OWNER).status_code == 200
     assert "sam" not in {key["name"] for key in web.get("/owner/keys", headers=OWNER).json()}
+
+
+def test_private_chat_is_local_only_and_preserves_the_public_catalog(
+        web, neighbour, backend, monkeypatch, tmp_path):
+    import socket
+
+    folder = tmp_path / "private"
+    folder.mkdir()
+    monkeypatch.setattr(gateway, "PRIVATE", folder, raising=False)
+    monkeypatch.setattr(gateway, "client", httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"data": [{"id": "tiny"}]}))))
+    seen = []
+
+    async def chunks():
+        yield b"data: hello\n\n"
+        yield b"data: [DONE]\n\n"
+
+    def send(request):
+        seen.append(request)
+        return httpx.Response(200, content=chunks(), headers={"content-type": "text/event-stream"})
+
+    def transport(*, uds):
+        assert uds == str(folder / "trial.sock")
+        return httpx.MockTransport(send)
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", transport)
+
+    def models(client, headers):
+        return client.get("/v1/models", headers=headers).json()["data"]
+
+    def chat(client, headers, path="chat/completions"):
+        return client.post("/v1/" + path, headers=headers, json=ASK | {"model": "trial"})
+
+    with socket.socket(socket.AF_UNIX) as trial, socket.socket(socket.AF_UNIX) as shadow:
+        trial.bind(str(folder / "trial.sock"))
+        shadow.bind(str(folder / "tiny.sock"))
+        (folder / "file.sock").touch()
+        public = [{"id": "tiny"}]
+        rows = models(web, KEY)
+        assert [row["id"] for row in rows] == ["tiny", "trial"]
+        assert rows[-1]["capabilities"] == {"tools": False, "reasoning": False, "input": ["text"]}
+        for client, headers in ((neighbour, KEY), (web, KEY | {"x-forwarded-for": "127.0.0.1"}),
+                                (web, KEY | {"x-forwarded-proto": "https"}), (web, ADMIN)):
+            assert models(client, headers) == public
+            assert chat(client, headers).status_code == 404
+        assert chat(web, KEY, "responses").status_code == 404
+        assert not seen
+        response = chat(web, KEY)
+        assert response.content == b"data: hello\n\ndata: [DONE]\n\n"
+        assert len(seen) == 1
+        assert not set(seen[0].headers) & {"authorization", "x-api-key"}
+        assert json.loads(seen[0].content) == ASK | {"model": "trial"}
+        (folder / "trial.sock").unlink()
+        assert models(web, KEY) == public
+        assert chat(web, KEY).status_code == 404

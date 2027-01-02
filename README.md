@@ -186,6 +186,20 @@ engines' sockets on the network (fixed, see below), the admin key crossing
 the network in plain HTTP and the page allowing any inline script (both
 fixed as described here).
 
+## Desktop-only text models
+
+A local service can put a user-only, socket-activated Unix socket at
+`$XDG_RUNTIME_DIR/local-llm/private/NAME.sock`. The chat app then sees
+`NAME` in the local model list. Only direct loopback requests with the
+built-in API key can discover or use it. A model in the regular catalog
+keeps its name if both use the same one.
+
+The gateway sends just the JSON body of `POST /v1/chat/completions`.
+The service supplies OpenAI-compatible replies, including streaming, and
+owns its CPU reservation and lifetime. Listing models never wakes it.
+Stop the socket to remove the entry. These services have no panel controls,
+images, tools or reasoning settings.
+
 ## Starting and stopping models from anywhere
 
 The website (the chat page) and an API start, stop, restart and switch models,
