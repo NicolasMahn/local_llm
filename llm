@@ -580,7 +580,7 @@ install_services() {
 
 # For control.py and other tools: what can run, and how much of the GPU each takes.
 # The website waits for this while it lists the models, so what needs Python for
-# each model is left to the one enrich process: one per model took two seconds.
+# each model is left to the one enrich process.
 raw_config() {
   local model sep="" name port share repo
   printf '{"budget": %s, "models": [' "$MEMORY_BUDGET"

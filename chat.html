@@ -718,6 +718,8 @@
     let answer = "", thinking = false;
     streaming = new AbortController();
     updateSend();
+    // Packing up a chat with a video in it blocks the page, so the dots are painted first.
+    await new Promise(painted => requestAnimationFrame(() => setTimeout(painted)));
 
     try {
       const response = await fetch("/v1/chat/completions", {
@@ -1182,9 +1184,9 @@
       // The link saves the key in the page that opens it (keyFromLink).
       actions.append(copyButton("link", "Copy a link that signs in with this key", `${location.origin}/#api=${entry.key}`),
         copyButton("copy", "Copy the key", entry.key));
-      const change = (label, run) => {
+      const change = (label, run, question) => {
         const button = Object.assign(document.createElement("button"), {type: "button", textContent: label});
-        button.onclick = () => busy(button, async () => {
+        button.onclick = () => (!question || confirm(question)) && busy(button, async () => {
           try {
             await run();
           } finally {
@@ -1194,10 +1196,8 @@
         actions.append(button);
       };
       change(entry.blocked ? "Unblock" : "Block", () => keyAction(`keys/${entry.name}/${entry.blocked ? "unblock" : "block"}`, "POST"));
-      if (!entry.built_in) change("Delete", async () => {
-        if (confirm(`Delete ${entry.name}'s key? Whoever has it loses access for good.`))
-          await keyAction(`keys/${entry.name}`, "DELETE");
-      });
+      if (!entry.built_in) change("Delete", () => keyAction(`keys/${entry.name}`, "DELETE"),
+        `Delete ${entry.name}'s key? Whoever has it loses access for good.`);
       usageLines[entry.name] = Object.assign(document.createElement("p"), {className: "state", textContent: describeKey(entry)});
       row.append(Object.assign(document.createElement("strong"), {textContent: entry.name}), actions, usageLines[entry.name]);
       return row;
@@ -1553,7 +1553,7 @@
 
   $("stats-button").addEventListener("click", () => toggleView("stats"));
   $("models-button").addEventListener("click", () => toggleView("models"));
-  $("start-model").addEventListener("click", () => view !== "models" && toggleView("models"));
+  $("start-model").addEventListener("click", () => toggleView("models"));
   window.addEventListener("resize", () => lastStats && view === "stats" && renderStats(lastStats));
 
   $("admin-form").addEventListener("submit", event => {

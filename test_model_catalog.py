@@ -202,7 +202,6 @@ def test_incomplete_or_unsafe_shards_are_not_admitted(tmp_path):
     (catalog.MODELS["granite-4.2-30b"]["repo"], catalog.MODELS["granite-4.2-30b"]["revision"]),
 ])
 def test_a_model_counts_as_downloaded_once_its_cached_files_are_whole(configured_dir, monkeypatch, tmp_path, repo, revision):
-    monkeypatch.setattr(catalog, "MODEL_CACHES_FILE", tmp_path / "no-routes.json")
     monkeypatch.setattr(catalog, "HF_CACHE", tmp_path)
     assert not catalog.downloaded(repo)
     checkpoint = tmp_path / "hub" / f"models--{repo.replace('/', '--')}" / "snapshots" / revision
